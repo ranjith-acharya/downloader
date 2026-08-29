@@ -84,3 +84,31 @@ def test_resolve_names_the_unsupported_host():
     with pytest.raises(UnsupportedUrlError) as exc:
         resolve("https://www.tiktok.com/@someone/video/123")
     assert "tiktok" in str(exc.value).lower()
+
+
+def test_lookalike_domain_is_not_described_as_youtube():
+    # "youtube.com.evil.example" must not produce "Youtube isn't supported".
+    with pytest.raises(UnsupportedUrlError) as exc:
+        resolve("https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ")
+    message = str(exc.value)
+    assert "evil.example" in message
+    assert not message.lower().startswith("youtube")
+
+
+@pytest.mark.parametrize("junk", ["hello i am not a url", "", "   ", "12345"])
+def test_non_links_say_so_rather_than_naming_a_platform(junk):
+    with pytest.raises(UnsupportedUrlError) as exc:
+        resolve(junk)
+    assert "doesn't look like a link" in str(exc.value)
+
+
+def test_known_platforms_get_their_proper_name():
+    with pytest.raises(UnsupportedUrlError) as exc:
+        resolve("https://www.instagram.com/reel/abc/")
+    assert "Instagram" in str(exc.value)
+
+
+def test_schemeless_unsupported_host_still_resolves_a_name():
+    with pytest.raises(UnsupportedUrlError) as exc:
+        resolve("vimeo.com/12345")
+    assert "Vimeo" in str(exc.value)

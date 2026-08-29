@@ -132,8 +132,11 @@ _PATTERNS: list[tuple[tuple[str, ...], type[DownloaderError], str]] = [
      "This video is private."),
     (("has been removed", "account associated with this video has been terminated"),
      VideoUnavailableError, "This video has been removed."),
-    (("video unavailable", "this video is not available"), VideoUnavailableError,
-     "This video is unavailable."),
+    # yt-dlp's wording varies: "Video unavailable", "This video is unavailable",
+    # "This video is no longer available". Match the shared tail, not a phrase
+    # that only one of them contains.
+    (("unavailable", "no longer available", "is not available"),
+     VideoUnavailableError, "This video is unavailable."),
     (("in your country", "blocked it on copyright grounds"), GeoBlockedError,
      "This video is blocked in your region."),
     (("http error 429", "too many requests"), RateLimitedError,

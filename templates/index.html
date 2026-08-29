@@ -1,1 +1,63 @@
-<!doctype html><title>YouTube Downloader</title><p>UI lands in Task 11.</p>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube Downloader</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main class="shell">
+  <header>
+    <h1>YouTube Downloader</h1>
+    <p class="sub">Paste a link. Pick a real format. Get the file.</p>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <form id="probe-form" class="url-row" autocomplete="off">
+    <input id="url" type="text" placeholder="https://www.youtube.com/watch?v=..." required>
+    <button id="probe-btn" type="submit">Get formats</button>
+  </form>
+
+  <div id="error" class="error" hidden></div>
+
+  <section id="media" class="media" hidden>
+    <img id="thumb" alt="">
+    <div class="meta">
+      <h2 id="title"></h2>
+      <p id="byline"></p>
+    </div>
+  </section>
+
+  <section id="warnings" class="warnings" hidden></section>
+
+  <section id="formats" hidden>
+    <div class="formats-head">
+      <h3>Available formats</h3>
+      <label class="toggle"><input type="checkbox" id="show-all"> Show all formats</label>
+    </div>
+    <ul id="format-list" class="format-list"></ul>
+    <div id="raw-wrap" hidden>
+      <table id="raw-table" class="raw"><thead><tr>
+        <th>ID</th><th>Ext</th><th>Resolution</th><th>FPS</th>
+        <th>Video</th><th>Audio</th><th>Bitrate</th><th>Size</th><th>Protocol</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <section id="job" class="job" hidden>
+    <div class="job-head">
+      <span id="job-phase">Starting</span>
+      <button id="cancel-btn" type="button">Cancel</button>
+    </div>
+    <div class="bar"><div id="bar-fill"></div></div>
+    <p id="job-stats"></p>
+    <p id="job-result" class="result" hidden></p>
+  </section>
+
+  <footer id="footer"></footer>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

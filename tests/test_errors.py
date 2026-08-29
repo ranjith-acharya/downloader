@@ -62,3 +62,14 @@ def _all_subclasses(cls):
         out.append(sub)
         out.extend(_all_subclasses(sub))
     return out
+
+
+@pytest.mark.parametrize("raw", [
+    # yt-dlp's real wording, with "is" in the middle. An earlier needle of
+    # "video unavailable" silently missed this, the most common failure of all.
+    "ERROR: [youtube] aaaaaaaaaaa: This video is unavailable",
+    "ERROR: [youtube] xxx: Video unavailable",
+    "ERROR: [youtube] xxx: This video is no longer available",
+])
+def test_unavailable_wordings_all_classify(raw):
+    assert isinstance(classify_ytdlp_error(raw), VideoUnavailableError)
