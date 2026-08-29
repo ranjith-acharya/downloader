@@ -1,6 +1,5 @@
 # YouTube Downloader Phase 1 — Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A local Flask web utility where the user pastes a YouTube URL, sees a curated list of real video/audio formats, picks one, and gets the merged file on disk with live progress and cancel.
 
@@ -8,7 +7,7 @@
 
 **Tech Stack:** Python 3.12, Flask 3, yt-dlp (library, not subprocess), ffmpeg 8.1 (already on PATH), python-dotenv, pytest. No frontend framework, no build step, no database.
 
-**Spec:** `docs/superpowers/specs/2026-08-29-youtube-downloader-design.md`
+**Spec:** `docs/design.md`
 
 ## Global Constraints
 
@@ -3648,7 +3647,7 @@ The installed version is shown at the bottom of the page.
 ## Scope
 
 Phase 1 is YouTube single videos only. Playlists, channels, live streams and
-subtitles are deliberately out — see `docs/superpowers/specs/`.
+subtitles are deliberately out — see `docs/design.md`.
 ```
 
 - [ ] **Step 3: Run the full suite one final time**
