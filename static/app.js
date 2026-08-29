@@ -13,7 +13,8 @@ const state = {
   jobId: null,
   jobKey: null,        // which format row owns the running job
   jobSnapshot: null,
-  savedInRow: null,    // { key, filename } after a success
+  savedInRow: null,    // { key, filename, jobId } after a success
+  stalledInRow: null,  // { key, jobId } after the connection dropped mid-file
 };
 
 let pollTimer = null;
@@ -86,6 +87,7 @@ async function doProbe(url) {
     state.url = url;
     state.formats = data.formats;
     state.savedInRow = null;
+    state.stalledInRow = null;
     renderMedia(data.media);
     renderDetails(data.media);
     renderWarnings(data.warnings);
@@ -289,7 +291,9 @@ function buildRow(fmt) {
     li.appendChild(buildProgress(state.jobSnapshot));
     li.classList.add("is-running");
   } else if (state.savedInRow && state.savedInRow.key === fmt.key) {
-    li.appendChild(buildSaved(state.savedInRow.filename));
+    li.appendChild(buildSaved(state.savedInRow));
+  } else if (state.stalledInRow && state.stalledInRow.key === fmt.key) {
+    li.appendChild(buildStalled(state.stalledInRow));
   } else {
     li.appendChild(buildDownloadButton(fmt));
   }
@@ -306,11 +310,52 @@ function buildDownloadButton(fmt) {
   return button;
 }
 
-function buildSaved(filename) {
+function buildSaved(saved) {
   const wrap = document.createElement("div");
   wrap.className = "row-saved";
-  wrap.title = filename;
-  wrap.textContent = `✓ Saved`;
+
+  const tick = document.createElement("span");
+  tick.className = "saved-tick";
+  tick.title = saved.filename || "";
+  tick.textContent = "✓ Saved";
+  wrap.appendChild(tick);
+
+  const open = document.createElement("button");
+  open.type = "button";
+  open.className = "ghost";
+  open.textContent = "Open folder";
+  open.addEventListener("click", () => revealSaved(open, saved.jobId));
+  wrap.appendChild(open);
+  return wrap;
+}
+
+async function revealSaved(button, jobId) {
+  button.disabled = true;
+  try {
+    await postJSON("/api/reveal", { job_id: jobId });
+  } catch (err) {
+    showError(err);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function buildStalled(stalled) {
+  const wrap = document.createElement("div");
+  wrap.className = "row-stalled";
+
+  const label = document.createElement("span");
+  label.className = "stalled-label";
+  label.textContent = "Paused — no connection";
+  wrap.appendChild(label);
+
+  const resume = document.createElement("button");
+  resume.type = "button";
+  resume.className = "download-btn";
+  resume.textContent = "Resume";
+  resume.disabled = Boolean(state.jobId);
+  resume.addEventListener("click", () => resumeDownload(stalled));
+  wrap.appendChild(resume);
   return wrap;
 }
 
@@ -347,8 +392,12 @@ function buildProgress(snap) {
 
 function paintProgress(wrap, snap) {
   wrap.querySelector(".row-bar-fill").style.width = `${snap.percent}%`;
+  // A stalled transfer has no speed and no ETA, so showing "— · — left"
+  // would read as broken. Say what's actually happening instead.
+  wrap.classList.toggle("is-retrying", Boolean(snap.retrying));
   const stats = wrap.querySelector(".row-stats");
-  stats.textContent = snap.state === "downloading"
+  const moving = snap.state === "downloading" && !snap.retrying;
+  stats.textContent = moving
     ? `${snap.percent}% · ${humanSpeed(snap.speed)} · ${humanEta(snap.eta)} left`
     : `${snap.percent}% · ${snap.phase}`;
 }
@@ -367,6 +416,7 @@ function updateRunningRow() {
 async function startDownload(formatKey) {
   clearError();
   state.savedInRow = null;
+  state.stalledInRow = null;
   state.jobKey = formatKey;
   state.jobSnapshot = { state: "queued", percent: 0, phase: "Starting…",
                         speed: null, eta: null };
@@ -374,6 +424,26 @@ async function startDownload(formatKey) {
   try {
     const { job_id } = await postJSON("/api/download",
       { url: state.url, format_key: formatKey });
+    state.jobId = job_id;
+    renderFormats();
+    poll();
+  } catch (err) {
+    showError(err);
+    resetJob();
+  }
+}
+
+// A resume is a new job on the old job's staging folder, so the server needs
+// the id of the attempt that failed, not the URL.
+async function resumeDownload(stalled) {
+  clearError();
+  state.stalledInRow = null;
+  state.jobKey = stalled.key;
+  state.jobSnapshot = { state: "queued", percent: 0, retrying: false,
+                        phase: "Picking up where it stopped…", speed: null, eta: null };
+  renderFormats();
+  try {
+    const { job_id } = await postJSON(`/api/jobs/${stalled.jobId}/resume`, {});
     state.jobId = job_id;
     renderFormats();
     poll();
@@ -418,8 +488,14 @@ async function poll() {
   state.jobSnapshot = snap;
 
   if (TERMINAL.includes(snap.state)) {
-    if (snap.state === "completed") state.savedInRow = { key: state.jobKey, filename: snap.filename };
-    if (snap.state === "failed") showError(snap.error || { message: "Download failed." });
+    if (snap.state === "completed") {
+      state.savedInRow = { key: state.jobKey, filename: snap.filename, jobId: snap.id };
+    }
+    if (snap.state === "failed") {
+      showError(snap.error || { message: "Download failed." });
+      // The bytes are still staged server-side, so offer to carry on.
+      if (snap.resumable) state.stalledInRow = { key: state.jobKey, jobId: snap.id };
+    }
     // Cancelled leaves nothing behind, exactly as the server does.
     resetJob();
     return;

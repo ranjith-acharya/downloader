@@ -79,9 +79,11 @@ class RateLimitedError(DownloaderError):
 
 
 class NetworkError(DownloaderError):
+    """The transfer stopped because the network did, not because the video
+    is unusable. Whatever was already downloaded is kept and can be resumed."""
     code = "NETWORK_ERROR"
     http_status = 502
-    hint = "Check your internet connection, then try again."
+    hint = "Reconnect and pick up where it left off."
 
 
 class ProbeTimeoutError(DownloaderError):
@@ -151,9 +153,17 @@ _PATTERNS: list[tuple[tuple[str, ...], type[DownloaderError], str]] = [
      "YouTube is rate-limiting you right now."),
     (("live event will begin", "premieres in", "is not currently live"),
      PremiereNotStartedError, "This hasn't started yet."),
+    # A dropped connection surfaces under a lot of different wordings, and
+    # Windows contributes bare WinError codes with no English at all. Missing
+    # one here costs the user their partial file, so the net is cast wide.
     (("urlopen error", "unable to download webpage", "temporary failure in name resolution",
-      "timed out", "connection reset", "connection refused"), NetworkError,
-     "Couldn't reach YouTube."),
+      "timed out", "timeout", "connection reset", "connection refused",
+      "connection aborted", "connection broken", "remote end closed",
+      "network is unreachable", "no route to host", "getaddrinfo failed",
+      "failed to resolve", "incompleteread", "unable to connect to proxy",
+      "winerror 10053", "winerror 10054", "winerror 10060", "winerror 10061",
+      "winerror 11001", "giving up after"), NetworkError,
+     "The connection dropped."),
     (("ffmpeg is not installed", "ffmpeg not found", "ffprobe and ffmpeg not found"),
      FFmpegMissingError, "ffmpeg is required to merge or convert this format."),
 ]

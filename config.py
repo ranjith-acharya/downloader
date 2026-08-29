@@ -11,6 +11,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from core.retry import NETWORK_RETRIES
+
 load_dotenv()
 
 
@@ -37,7 +39,7 @@ class Settings:
     proxy: str | None = None
     probe_timeout: int = 45
     socket_timeout: int = 20
-    fragment_retries: int = 10
+    network_retries: int = NETWORK_RETRIES
     max_path_len: int = 240
     temp_sweep_hours: int = 24
     job_history_max: int = 20
@@ -87,7 +89,7 @@ def load_settings() -> Settings:
         proxy=_str("PROXY"),
         probe_timeout=_int("PROBE_TIMEOUT", 45),
         socket_timeout=_int("SOCKET_TIMEOUT", 20),
-        fragment_retries=_int("FRAGMENT_RETRIES", 10),
+        network_retries=_int("NETWORK_RETRIES", NETWORK_RETRIES),
         max_path_len=_int("MAX_PATH_LEN", 240),
         temp_sweep_hours=_int("TEMP_SWEEP_HOURS", 24),
         job_history_max=_int("JOB_HISTORY_MAX", 20),

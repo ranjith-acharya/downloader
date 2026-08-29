@@ -116,9 +116,23 @@ button.ghost:hover:not(:disabled) { color: var(--text); border-color: #3a4152; }
   margin-top: 5px; color: var(--muted); font-size: 12px;
   font-variant-numeric: tabular-nums; text-align: right;
 }
+/* Amber, not red: a stalled transfer is waiting, not broken. */
+.row-progress.is-retrying .row-bar-fill { background: var(--warn); }
+.row-progress.is-retrying .row-stats { color: var(--warn); }
+
 .row-saved {
-  flex: none; color: var(--ok); font-size: 14px; font-weight: 600;
-  padding: 9px 6px;
+  flex: none; display: flex; align-items: center; gap: 10px;
+  color: var(--ok); font-size: 14px; font-weight: 600;
+  padding: 5px 0;
+}
+.row-saved .ghost { font-weight: 500; }
+
+.row-stalled {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 5px 0;
+}
+.stalled-label {
+  color: var(--warn); font-size: 13px; white-space: nowrap;
 }
 
 /* ---- raw table (hidden for now) ---- */

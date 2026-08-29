@@ -36,15 +36,34 @@ class FormatOption:
     abr: float | None = None
     filesize: int | None = None
     filesize_is_estimate: bool = False
+    # Bytes actually pulled over the network, when that differs from the size
+    # of the finished file. MP3 is re-encoded upward from ~130 kbps source
+    # audio, so billing progress against the 320 kbps result would park the
+    # bar around 40% and then jump. SERVER SIDE ONLY.
+    source_filesize: int | None = None
     needs_merge: bool = False
     note: str | None = None
     merge_container: str | None = None
     postprocess: str | None = None
 
+    @property
+    def transfer_size(self) -> int | None:
+        """What to measure download progress against."""
+        return self.source_filesize or self.filesize
+
     def to_public_dict(self) -> dict:
         data = asdict(self)
         data.pop("selector")
+        data.pop("source_filesize")
         return data
+
+
+def format_bytes(value: int | None) -> str:
+    """Sizes for humans. Megabytes until it gets silly, then gigabytes."""
+    if not value:
+        return "an unknown amount"
+    mb = value / 1e6
+    return f"{mb / 1000:.1f} GB" if mb >= 1000 else f"{mb:.0f} MB"
 
 
 def format_upload_date(raw: str | None) -> str | None:
@@ -137,4 +156,4 @@ class DownloadContext:
     cookies_file: str | None = None
     proxy: str | None = None
     socket_timeout: int = 20
-    fragment_retries: int = 10
+    network_retries: int = 30

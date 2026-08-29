@@ -1,3 +1,4 @@
+import ctypes
 import os
 import time
 import pytest
@@ -65,3 +66,52 @@ def test_sweep_removes_only_stale_temp_dirs(tmp_path):
     removed = sink.sweep(hours=24)
     assert removed == 1
     assert fresh.exists() and not stale.exists()
+
+
+# ---------- the staging folder stays out of sight ----------
+
+def test_probing_a_folder_leaves_nothing_behind(tmp_path):
+    sink = LocalDiskSink(tmp_path / "dl")
+    sink.ensure_writable()
+    assert list((tmp_path / "dl").iterdir()) == [], "a fresh folder should look untouched"
+
+
+def test_the_staging_folder_disappears_once_the_job_is_done(tmp_path):
+    sink = LocalDiskSink(tmp_path / "dl")
+    sink.ensure_writable()
+    sink.temp_dir_for("job1")
+    assert sink.temp_root.is_dir()
+
+    sink.discard("job1")
+    assert not sink.temp_root.exists()
+
+
+def test_a_running_job_keeps_the_staging_folder_alive(tmp_path):
+    sink = LocalDiskSink(tmp_path / "dl")
+    sink.ensure_writable()
+    sink.temp_dir_for("job1")
+    sink.temp_dir_for("job2")
+
+    sink.discard("job1")
+    assert sink.temp_root.is_dir(), "job2 is still staged in there"
+    assert (sink.temp_root / "job2").is_dir()
+
+
+def test_a_sweep_that_empties_the_staging_folder_removes_it(tmp_path):
+    sink = LocalDiskSink(tmp_path / "dl")
+    sink.ensure_writable()
+    stale = sink.temp_dir_for("old")
+    os.utime(stale, (0, 0))
+
+    assert sink.sweep(hours=1) == 1
+    assert not sink.temp_root.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows-only file attribute")
+def test_the_staging_folder_is_hidden_on_windows(tmp_path):
+    sink = LocalDiskSink(tmp_path / "dl")
+    sink.ensure_writable()
+    sink.temp_dir_for("job1")
+
+    attributes = ctypes.windll.kernel32.GetFileAttributesW(str(sink.temp_root))
+    assert attributes != -1 and attributes & 0x02, "should carry FILE_ATTRIBUTE_HIDDEN"

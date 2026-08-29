@@ -171,3 +171,27 @@ def test_native_audio_rows_keep_their_real_sizes(normal):
     m4a = next(f for f in curate(normal, duration=1608) if f.ext == "m4a")
     assert m4a.filesize == 3400000
     assert m4a.filesize_is_estimate is False
+
+
+# ---------- progress is measured against the wire, not the result ----------
+
+def test_mp3_progress_is_billed_against_the_source_audio():
+    rows = curate(load("formats_normal"), duration=213)
+    mp3 = next(r for r in rows if r.key == "a-mp3-320")
+
+    assert mp3.source_filesize, "without this the bar stalls then jumps"
+    assert mp3.transfer_size == mp3.source_filesize
+    assert mp3.source_filesize < mp3.filesize, "320 kbps is an upscale of the source"
+
+
+def test_an_ordinary_format_measures_against_its_own_size():
+    rows = curate(load("formats_normal"))
+    video = next(r for r in rows if r.kind == "video")
+    assert video.transfer_size == video.filesize
+
+
+def test_the_source_size_is_not_sent_to_the_client():
+    rows = curate(load("formats_normal"), duration=213)
+    public = next(r for r in rows if r.key == "a-mp3-320").to_public_dict()
+    assert "source_filesize" not in public
+    assert "selector" not in public

@@ -200,6 +200,10 @@ def _audio_options(audios, best_m4a, best_opus, ffmpeg_available,
         # size to report. Constant bitrate times duration is right to within
         # a percent or so, which beats showing nothing.
         estimated_size = int(MP3_BITRATE_BPS / 8 * duration) if duration else None
+        # Progress has to be measured against the bytes that cross the wire,
+        # which is the source audio, not the larger file ffmpeg writes.
+        source_sizes = [_size_of(f)[0] for f in (best_m4a, best_opus) if f]
+        source_size = max([s for s in source_sizes if s], default=None)
         rows.append(FormatOption(
             key="a-mp3-320",
             kind="audio",
@@ -209,6 +213,7 @@ def _audio_options(audios, best_m4a, best_opus, ffmpeg_available,
             abr=320,
             filesize=estimated_size,
             filesize_is_estimate=estimated_size is not None,
+            source_filesize=source_size,
             postprocess="mp3-320",
             note="re-encoded from YouTube's audio — plays anywhere",
         ))

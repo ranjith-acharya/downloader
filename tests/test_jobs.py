@@ -2,7 +2,9 @@ import threading
 import time
 from pathlib import Path
 import pytest
-from core.errors import DownloadCancelled, JobConflictError, NetworkError
+from core.errors import (
+    DownloadCancelled, JobConflictError, NetworkError, VideoUnavailableError,
+)
 from core.jobs import JobRegistry, JobState
 
 
@@ -183,3 +185,87 @@ def test_cancelling_a_finished_job_is_a_noop(tmp_path):
 
 def test_snapshot_of_unknown_job_is_none():
     assert make_registry().snapshot("nope") is None
+
+
+# ---------- a dropped connection is a pause, not a death ----------
+
+def _run_and_wait(registry, runner, **kw):
+    job_id = registry.start(url="u", format_key="k", title="T",
+                            expected_total=100, runner=runner, **kw)
+    registry.wait(job_id)
+    return job_id
+
+
+def test_a_retry_freezes_the_bar_and_says_why():
+    registry = JobRegistry()
+    seen = {}
+
+    def runner(reporter):
+        reporter.on_progress({"status": "downloading", "downloaded_bytes": 40,
+                              "total_bytes": 100, "speed": 5e6, "eta": 12})
+        reporter.on_progress({"status": "retrying", "attempt": 3, "total": 30})
+        seen.update(registry.snapshot(reporter.job_id))
+        raise DownloadCancelled()
+
+    _run_and_wait(registry, runner)
+    assert seen["retrying"] is True
+    assert seen["percent"] == 40.0, "the bar holds its place"
+    assert "3/30" in seen["phase"]
+    assert seen["speed"] is None and seen["eta"] is None
+
+
+def test_reconnecting_clears_the_retry_notice():
+    registry = JobRegistry()
+    seen = {}
+
+    def runner(reporter):
+        reporter.on_progress({"status": "retrying", "attempt": 1, "total": 30})
+        reporter.on_progress({"status": "downloading", "downloaded_bytes": 60,
+                              "total_bytes": 100})
+        seen.update(registry.snapshot(reporter.job_id))
+        raise DownloadCancelled()
+
+    _run_and_wait(registry, runner)
+    assert seen["retrying"] is False
+    assert "retrying" not in seen["phase"].lower()
+
+
+def test_a_network_failure_is_offered_as_resumable():
+    registry = JobRegistry()
+
+    def runner(_reporter):
+        raise NetworkError("Couldn't reach YouTube.")
+
+    job_id = _run_and_wait(registry, runner)
+    snap = registry.snapshot(job_id)
+    assert snap["state"] == JobState.FAILED
+    assert snap["resumable"] is True
+
+
+def test_a_video_that_simply_cannot_be_downloaded_is_not_resumable():
+    registry = JobRegistry()
+
+    def runner(_reporter):
+        raise VideoUnavailableError("This video is unavailable.")
+
+    snap = registry.snapshot(_run_and_wait(registry, runner))
+    assert snap["resumable"] is False, "retrying this would fail the same way forever"
+
+
+def test_a_resumed_job_inherits_the_staging_folder():
+    registry = JobRegistry()
+    keys = []
+
+    def runner(reporter):
+        keys.append(registry.snapshot(reporter.job_id)["resume_key"])
+        raise DownloadCancelled()
+
+    second = _run_and_wait(registry, runner, resume_key="abc123")
+    assert keys == ["abc123"]
+    assert registry.snapshot(second)["resume_key"] == "abc123"
+
+
+def test_a_fresh_job_stages_under_its_own_id():
+    registry = JobRegistry()
+    job_id = _run_and_wait(registry, lambda _r: (_ for _ in ()).throw(DownloadCancelled()))
+    assert registry.snapshot(job_id)["resume_key"] == job_id

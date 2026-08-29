@@ -17,6 +17,7 @@ from core.errors import (
 )
 from core.formats import curate, summarize_raw
 from core.models import DownloadContext, FormatOption, MediaInfo
+from core.retry import RetryWatcher
 
 _HOSTS = {
     "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
@@ -196,6 +197,10 @@ class YouTubeProvider:
                 raise DownloadCancelled()
             ctx.on_progress(status)
 
+        # Retries are invisible to progress_hooks, so the watcher doubles as
+        # yt-dlp's logger and as the backoff it sleeps for.
+        watcher = RetryWatcher(ctx.on_progress, ctx.cancel)
+
         def postprocessor_hook(status: dict) -> None:
             ctx.on_progress({
                 "status": "postprocessing",
@@ -210,8 +215,17 @@ class YouTubeProvider:
             "postprocessor_hooks": [postprocessor_hook],
             "overwrites": True,
             "noprogress": True,
-            "retries": ctx.fragment_retries,
-            "fragment_retries": ctx.fragment_retries,
+            "logger": watcher,
+            "retries": ctx.network_retries,
+            "fragment_retries": ctx.network_retries,
+            "extractor_retries": ctx.network_retries,
+            # Without these yt-dlp's retry delay is None, so every attempt
+            # fires back to back and a two-second blip exhausts the lot.
+            "retry_sleep_functions": {
+                "http": watcher.sleep,
+                "fragment": watcher.sleep,
+                "extractor": watcher.sleep,
+            },
             "continuedl": True,
         }
         if fmt.merge_container:

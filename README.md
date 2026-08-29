@@ -24,9 +24,10 @@ Copy `.env.example` to `.env`. Everything is optional.
 |---|---|
 | `DOWNLOAD_DIR` | Where finished files go. Default `~/Downloads/yt_downloader` |
 | `PORT` | Default 5000 |
-| `COOKIES_FILE` | A Netscape `cookies.txt`, if you prefer that to the in-app sign-in |
+| `COOKIES_FILE` | A Netscape `cookies.txt`, if you have one |
 | `PROXY` | For region-blocked videos or rate limiting |
 | `FFMPEG_LOCATION` | Only if ffmpeg isn't on PATH |
+| `NETWORK_RETRIES` | How many times a stalled transfer retries. Default 30 |
 
 ## Age-restricted videos
 
@@ -50,6 +51,23 @@ counts, and the upload date. The panel is collapsed by default so the format
 list stays the first thing you see, and description and tags each have a copy
 button.
 
+## When the connection drops
+
+Downloads survive a flaky network. If the transfer stalls, the bar freezes
+where it is and turns amber — *No connection — retrying (3/30)* — while it
+waits out a backoff of 1, 2, 4, 8 then 15 seconds per attempt. That is about
+six minutes of grace, and it recovers on its own without losing a byte.
+
+If the network is still gone after that, the download stops but **keeps what
+it already has**. The row offers **Resume**, which continues from the exact
+byte it stopped at rather than starting the file again. Cancel stays instant
+throughout, including in the middle of a backoff wait.
+
+Partial downloads live in a hidden `.incomplete` folder inside your download
+folder, one subfolder per job. It is created only while something is actually
+downloading and removed the moment nothing is staged in it, so you should
+never see it. Anything abandoned by a crash is swept after 24 hours.
+
 ## When YouTube breaks it
 
 YouTube changes things and yt-dlp catches up. If extraction starts failing:
@@ -57,6 +75,16 @@ YouTube changes things and yt-dlp catches up. If extraction starts failing:
     .venv/Scripts/python.exe -m pip install -U yt-dlp
 
 The installed version is reported by `http://127.0.0.1:5000/api/health`.
+
+## Finished files
+
+A completed row shows **✓ Saved** and an **Open folder** button, which opens
+the file selected in Explorer. Nothing is ever written to your download folder
+until it is complete, so a half-finished file can't be mistaken for a real one.
+
+Before a download starts, the app checks there is room for it — a merge peaks
+at roughly double the finished size — and refuses with the actual numbers
+rather than failing at 100%.
 
 ## How it picks a format
 

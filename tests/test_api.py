@@ -2,11 +2,12 @@ import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 import pytest
 
 from app import create_app
 from config import Settings
-from core.errors import AuthRequiredError
+from core.errors import AuthRequiredError, NetworkError, VideoUnavailableError
 from core.formats import curate
 from core.models import MediaInfo
 
@@ -19,7 +20,9 @@ class FakeProvider:
 
     def __init__(self):
         self.raise_on_probe = None
+        self.fail_with = None
         self.downloaded = []
+        self.temp_dirs = []
         self.block = None
         self.probe_contexts = []
 
@@ -45,6 +48,12 @@ class FakeProvider:
     def download(self, url, fmt, ctx):
         if self.block:
             self.block.wait(timeout=5)
+        self.temp_dirs.append(ctx.temp_dir)
+        if self.fail_with:
+            # Real yt-dlp leaves a part-file behind; whether it survives is
+            # the whole question these tests are asking.
+            (ctx.temp_dir / "download.mp4.part").write_text("half a video")
+            raise self.fail_with
         self.downloaded.append(fmt.key)
         out = ctx.temp_dir / "download.mp4"
         out.write_text("video bytes")
@@ -128,7 +137,8 @@ def test_download_runs_to_completion_and_files_land(client, tmp_path):
     produced = list((tmp_path / "dl").glob("*.mp4"))
     assert len(produced) == 1
     assert produced[0].name == "Never Gonna Give You Up.mp4"
-    assert not list((tmp_path / "dl" / ".incomplete").iterdir())
+    # Nothing staged means nothing left over — not even the folder itself.
+    assert not (tmp_path / "dl" / ".incomplete").exists()
 
 
 def test_download_with_an_unknown_format_key_is_rejected(client):
@@ -213,13 +223,28 @@ def chooser():
     return FakeChooser()
 
 
+class FakeRevealer:
+    """Stands in for Explorer, which would otherwise open a real window."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, path):
+        self.calls.append(Path(path))
+
+
 @pytest.fixture
-def client(tmp_path, provider, chooser, monkeypatch):
+def revealer():
+    return FakeRevealer()
+
+
+@pytest.fixture
+def client(tmp_path, provider, chooser, revealer, monkeypatch):
     # app.py bound this name at import, so patch it there, not in config.
     monkeypatch.setattr("app.save_download_dir", lambda path: None)
     settings = Settings(download_dir=tmp_path / "dl", port=5000)
     app = create_app(settings=settings, provider_override=provider,
-                     folder_chooser=chooser)
+                     folder_chooser=chooser, revealer=revealer)
     app.config["TESTING"] = True
     with app.test_client() as c:
         yield c
@@ -306,3 +331,120 @@ def test_active_job_snapshot_carries_url_and_format_key(client, provider):
     assert active["url"] == URL
     provider.block.set()
     _wait_terminal(client, job_id)
+
+
+# ---------------- showing the finished file ----------------
+
+def test_reveal_opens_the_file_that_was_saved(client, revealer, tmp_path):
+    post(client, "/api/probe", {"url": URL})
+    job_id = post(client, "/api/download",
+                  {"url": URL, "format_key": "v-720-30"}).get_json()["job_id"]
+    _wait_terminal(client, job_id)
+
+    res = post(client, "/api/reveal", {"job_id": job_id})
+    assert res.status_code == 200
+    assert revealer.calls == [tmp_path / "dl" / "Never Gonna Give You Up.mp4"]
+
+
+def test_reveal_refuses_a_job_that_produced_nothing(client, provider, revealer):
+    provider.block = threading.Event()
+    job_id = post(client, "/api/download",
+                  {"url": URL, "format_key": "v-720-30"}).get_json()["job_id"]
+    res = post(client, "/api/reveal", {"job_id": job_id})
+    assert res.status_code == 507 or res.get_json()["error"]["code"] == "STORAGE_ERROR"
+    assert revealer.calls == []
+    provider.block.set()
+    _wait_terminal(client, job_id)
+
+
+def test_reveal_refuses_an_unknown_job(client, revealer):
+    assert post(client, "/api/reveal", {"job_id": "nope"}).status_code >= 400
+    assert revealer.calls == []
+
+
+def test_reveal_refuses_a_file_that_has_since_been_deleted(client, revealer, tmp_path):
+    post(client, "/api/probe", {"url": URL})
+    job_id = post(client, "/api/download",
+                  {"url": URL, "format_key": "v-720-30"}).get_json()["job_id"]
+    _wait_terminal(client, job_id)
+    (tmp_path / "dl" / "Never Gonna Give You Up.mp4").unlink()
+
+    assert post(client, "/api/reveal", {"job_id": job_id}).status_code >= 400
+    assert revealer.calls == []
+
+
+# ---------------- resuming after the connection drops ----------------
+
+def test_a_dropped_connection_keeps_the_part_file_and_offers_a_resume(client, provider,
+                                                                     tmp_path):
+    provider.fail_with = NetworkError("Couldn't reach YouTube.")
+    post(client, "/api/probe", {"url": URL})
+    job_id = post(client, "/api/download",
+                  {"url": URL, "format_key": "v-720-30"}).get_json()["job_id"]
+    snap = _wait_terminal(client, job_id)
+
+    assert snap["state"] == "failed"
+    assert snap["resumable"] is True
+    staged = tmp_path / "dl" / ".incomplete" / snap["resume_key"]
+    assert (staged / "download.mp4.part").is_file(), "the partial bytes must survive"
+
+
+def test_resuming_reuses_the_same_staging_folder(client, provider, tmp_path):
+    provider.fail_with = NetworkError("Couldn't reach YouTube.")
+    post(client, "/api/probe", {"url": URL})
+    first = post(client, "/api/download",
+                 {"url": URL, "format_key": "v-720-30"}).get_json()["job_id"]
+    key = _wait_terminal(client, first)["resume_key"]
+
+    provider.fail_with = None
+    res = post(client, f"/api/jobs/{first}/resume", {})
+    assert res.status_code == 202
+    second = res.get_json()["job_id"]
+    assert second != first
+
+    _wait_terminal(client, second)
+    assert provider.temp_dirs[-1].name == key, "resumed into the failed job's folder"
+    assert (tmp_path / "dl" / "Never Gonna Give You Up.mp4").is_file()
+    assert not (tmp_path / "dl" / ".incomplete").exists()
+
+
+def test_a_video_that_is_simply_unavailable_is_not_resumable(client, provider, tmp_path):
+    provider.fail_with = VideoUnavailableError("This video is unavailable.")
+    post(client, "/api/probe", {"url": URL})
+    job_id = post(client, "/api/download",
+                  {"url": URL, "format_key": "v-720-30"}).get_json()["job_id"]
+    snap = _wait_terminal(client, job_id)
+
+    assert snap["resumable"] is False
+    assert not (tmp_path / "dl" / ".incomplete").exists(), "nothing worth keeping"
+    assert post(client, f"/api/jobs/{job_id}/resume", {}).status_code == 409
+
+
+def test_resuming_an_unknown_job_is_404(client):
+    assert post(client, "/api/jobs/nope/resume", {}).status_code == 404
+
+
+# ---------------- running out of room ----------------
+
+def test_a_download_that_will_not_fit_is_refused_before_it_starts(client, provider,
+                                                                 monkeypatch):
+    post(client, "/api/probe", {"url": URL})
+    monkeypatch.setattr("app.shutil.disk_usage",
+                        lambda _p: SimpleNamespace(total=0, used=0, free=1_000_000))
+
+    res = post(client, "/api/download", {"url": URL, "format_key": "v-720-30"})
+    assert res.status_code == 507
+    body = res.get_json()["error"]
+    assert body["code"] == "DISK_FULL"
+    assert "MB" in body["message"], "say how much is needed, not just 'full'"
+    assert provider.downloaded == [], "it should never have started"
+
+
+def test_a_download_that_fits_is_allowed(client, provider, monkeypatch):
+    post(client, "/api/probe", {"url": URL})
+    monkeypatch.setattr("app.shutil.disk_usage",
+                        lambda _p: SimpleNamespace(total=0, used=0, free=500_000_000_000))
+
+    res = post(client, "/api/download", {"url": URL, "format_key": "v-720-30"})
+    assert res.status_code == 202
+    _wait_terminal(client, res.get_json()["job_id"])

@@ -14,7 +14,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable
 
-from core.errors import DownloadCancelled, DownloaderError, JobConflictError
+from core.errors import (
+    DownloadCancelled, DownloaderError, JobConflictError, NetworkError,
+)
 
 
 class JobState(str, Enum):
@@ -51,6 +53,13 @@ class Job:
     output_path: str | None = None
     filename: str | None = None
     error: dict | None = None
+    retrying: bool = False
+    # Set when the connection dropped rather than the video being unusable:
+    # the staged bytes survive and a Resume picks up where this left off.
+    resumable: bool = False
+    # Which staging folder the job owns. A resumed job inherits the failed
+    # job's key so yt-dlp finds the partial file it left there.
+    resume_key: str = ""
     started_at: float = field(default_factory=time.time)
     finished_at: float | None = None
 
@@ -82,7 +91,8 @@ class JobRegistry:
     # ---------- public ----------
 
     def start(self, *, url: str, format_key: str, title: str,
-              expected_total: int | None, runner: Callable[[JobReporter], Path]) -> str:
+              expected_total: int | None, runner: Callable[[JobReporter], Path],
+              resume_key: str | None = None) -> str:
         with self._lock:
             if self._active_id is not None:
                 active = self._jobs[self._active_id]
@@ -92,7 +102,8 @@ class JobRegistry:
                 )
             job_id = uuid.uuid4().hex[:12]
             self._jobs[job_id] = Job(id=job_id, url=url, format_key=format_key,
-                                     title=title, expected_total=expected_total)
+                                     title=title, expected_total=expected_total,
+                                     resume_key=resume_key or job_id)
             self._active_id = job_id
             cancel = threading.Event()
             self._cancels[job_id] = cancel
@@ -148,7 +159,8 @@ class JobRegistry:
         except DownloadCancelled:
             self._finish(job_id, JobState.CANCELLED, "Cancelled")
         except DownloaderError as exc:
-            self._finish(job_id, JobState.FAILED, exc.user_message, error=exc.to_dict())
+            self._finish(job_id, JobState.FAILED, exc.user_message,
+                         error=exc.to_dict(), resumable=isinstance(exc, NetworkError))
         except Exception as exc:  # never let a worker die silently
             self._finish(job_id, JobState.FAILED, "Unexpected failure", error={
                 "code": "INTERNAL_ERROR",
@@ -170,6 +182,7 @@ class JobRegistry:
             if kind == "downloading":
                 if job.state == JobState.QUEUED:
                     job.state = JobState.DOWNLOADING
+                job.retrying = False
                 if job.state == JobState.DOWNLOADING:
                     job.phase = _download_phase(status)
                 job.downloaded_bytes = int(status.get("downloaded_bytes") or 0)
@@ -182,6 +195,15 @@ class JobRegistry:
                 job.finished_bytes += int(status.get("total_bytes")
                                           or status.get("downloaded_bytes") or 0)
                 job.downloaded_bytes = 0
+            elif kind == "retrying":
+                # The transfer is stalled, not dead. Freeze the bar where it
+                # is and say so, rather than leaving it looking hung.
+                if job.state != JobState.CANCELLING:
+                    job.retrying = True
+                    job.phase = (f"No connection — retrying "
+                                 f"({status.get('attempt')}/{status.get('total')})")
+                job.speed = None
+                job.eta = None
             elif kind == "postprocessing":
                 name = (status.get("postprocessor") or "").lower()
                 if job.state != JobState.CANCELLING:
@@ -203,13 +225,16 @@ class JobRegistry:
             job.phase = phase
 
     def _finish(self, job_id: str, state: JobState, phase: str, *,
-                output: Path | None = None, error: dict | None = None) -> None:
+                output: Path | None = None, error: dict | None = None,
+                resumable: bool = False) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is not None:
                 job.state = state
                 job.phase = phase
                 job.error = error
+                job.retrying = False
+                job.resumable = resumable
                 job.finished_at = time.time()
                 if output is not None:
                     job.output_path = str(output)
@@ -233,6 +258,9 @@ class JobRegistry:
             "format_key": job.format_key,
             "state": job.state,
             "phase": job.phase,
+            "retrying": job.retrying,
+            "resumable": job.resumable,
+            "resume_key": job.resume_key,
             "percent": _percent(job),
             "downloaded_bytes": job.downloaded_bytes,
             "total_bytes": job.total_bytes,
