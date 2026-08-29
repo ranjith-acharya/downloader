@@ -68,9 +68,22 @@ folder, one subfolder per job. It is created only while something is actually
 downloading and removed the moment nothing is staged in it, so you should
 never see it. Anything abandoned by a crash is swept after 24 hours.
 
+## What the user sees when something fails
+
+Every failure is shown as one plain sentence, and where there is something
+useful to do about it, one more. yt-dlp's own text never reaches the screen —
+it names socket error numbers, Python exceptions and internal extractor steps,
+none of which a person can act on. It goes to the server log instead, where it
+is worth reading. An error with no matching pattern still gets an English
+sentence rather than being passed through raw.
+
+Guarded by tests: `tests/plain_language.py` holds the vocabulary, and
+`test_no_raw_yt_dlp_text_ever_reaches_the_user` runs a corpus of real yt-dlp
+failures through the classifier to check none of it leaks.
+
 ## When YouTube breaks it
 
-YouTube changes things and yt-dlp catches up. If extraction starts failing:
+YouTube changes things and yt-dlp catches up. If downloads start failing:
 
     .venv/Scripts/python.exe -m pip install -U yt-dlp
 

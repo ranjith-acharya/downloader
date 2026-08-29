@@ -145,7 +145,10 @@ def test_unexpected_exception_is_still_reported():
     reg.wait(job_id, timeout=5)
     snap = reg.snapshot(job_id)
     assert snap["state"] == JobState.FAILED
-    assert "boom" in snap["error"]["message"]
+    # "ZeroDivisionError: boom" means nothing to the person watching the bar.
+    assert "boom" not in snap["error"]["message"]
+    assert "ZeroDivisionError" not in snap["error"]["message"]
+    assert snap["error"]["message"]
 
 
 def test_active_snapshot_is_none_when_idle(tmp_path):

@@ -10,6 +10,7 @@ from config import Settings
 from core.errors import AuthRequiredError, NetworkError, VideoUnavailableError
 from core.formats import curate
 from core.models import MediaInfo
+from tests.plain_language import offenders
 
 FIXTURES = Path(__file__).parent / "fixtures"
 URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
@@ -448,3 +449,52 @@ def test_a_download_that_fits_is_allowed(client, provider, monkeypatch):
     res = post(client, "/api/download", {"url": URL, "format_key": "v-720-30"})
     assert res.status_code == 202
     _wait_terminal(client, res.get_json()["job_id"])
+
+
+# ---------------- everything the user can be shown ----------------
+
+def test_no_api_error_talks_to_a_developer(client, provider, monkeypatch, tmp_path):
+    """Walk the failures a person can actually trigger and read what they'd see."""
+    post(client, "/api/probe", {"url": URL})
+    provider.block = threading.Event()
+    running = post(client, "/api/download",
+                   {"url": URL, "format_key": "v-720-30"}).get_json()["job_id"]
+
+    responses = [
+        post(client, "/api/probe", {"url": "https://vimeo.com/1"}),
+        post(client, "/api/probe", {"url": "https://www.youtube.com/@someone"}),
+        post(client, "/api/probe", {"url": "not a link at all"}),
+        post(client, "/api/download", {"url": URL, "format_key": "v-9999-30"}),
+        post(client, "/api/download", {"url": URL, "format_key": "v-720-30"}),
+        client.post("/api/folder/browse", json={}),
+        post(client, "/api/reveal", {"job_id": "nope"}),
+        post(client, f"/api/jobs/{running}/resume", {}),
+    ]
+    provider.block.set()
+    _wait_terminal(client, running)
+
+    monkeypatch.setattr("app.shutil.disk_usage",
+                        lambda _p: SimpleNamespace(total=0, used=0, free=1))
+    responses.append(post(client, "/api/download", {"url": URL, "format_key": "v-720-30"}))
+
+    bad = []
+    for res in responses:
+        assert res.status_code >= 400, "these are all meant to fail"
+        err = res.get_json()["error"]
+        shown = f"{err['message']} {err['hint'] or ''}"
+        if offenders(shown):
+            bad.append((err["code"], shown, offenders(shown)))
+    assert not bad, f"developer-facing API errors: {bad}"
+
+
+def test_an_unexpected_crash_is_not_reported_as_a_python_exception(client, provider):
+    provider.fail_with = ZeroDivisionError("division by zero")
+    post(client, "/api/probe", {"url": URL})
+    job_id = post(client, "/api/download",
+                  {"url": URL, "format_key": "v-720-30"}).get_json()["job_id"]
+    snap = _wait_terminal(client, job_id)
+
+    err = snap["error"]
+    assert snap["state"] == "failed"
+    assert offenders(f"{err['message']} {err['hint'] or ''}") == []
+    assert "ZeroDivisionError" not in json.dumps(snap)

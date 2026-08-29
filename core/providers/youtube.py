@@ -1,6 +1,7 @@
 """YouTube provider: URL normalisation, format probing, and downloading."""
 from __future__ import annotations
 
+import logging
 import re
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from datetime import datetime, timezone
@@ -18,6 +19,25 @@ from core.errors import (
 from core.formats import curate, summarize_raw
 from core.models import DownloadContext, FormatOption, MediaInfo
 from core.retry import RetryWatcher
+
+log = logging.getLogger(__name__)
+
+
+class _QuietLogger:
+    """Keeps yt-dlp's own reporting out of the console.
+
+    A failure already comes back as a raised DownloadError, which is where
+    the English message is decided. Letting yt-dlp also print its raw text
+    means the same failure appears twice — once readable and once not.
+    """
+
+    def debug(self, message: str) -> None:
+        log.debug("yt-dlp: %s", message)
+
+    info = debug
+    warning = debug
+    error = debug
+
 
 _HOSTS = {
     "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
@@ -74,7 +94,7 @@ class YouTubeProvider:
 
         parsed = urlparse(cleaned)
         if parsed.scheme not in ("http", "https"):
-            raise UnsupportedUrlError(f"Unsupported link type: {parsed.scheme}://")
+            raise UnsupportedUrlError("That isn't a web link.")
         host = (parsed.hostname or "").lower()
         if host not in _HOSTS:
             raise UnsupportedUrlError(f"{host or 'That link'} isn't supported yet.")
@@ -100,7 +120,7 @@ class YouTubeProvider:
                 raise PlaylistNotSupportedError(
                     "That's a playlist link. Open one video and paste its link instead."
                 )
-            raise UnsupportedUrlError("Couldn't find a video ID in that link.")
+            raise UnsupportedUrlError("That link doesn't point to a video.")
 
         return f"https://www.youtube.com/watch?v={video_id}"
 
@@ -151,13 +171,13 @@ class YouTubeProvider:
         warnings: list[str] = []
         if not ffmpeg_available:
             warnings.append(
-                "ffmpeg wasn't found, so only formats that already contain both "
-                "video and audio are listed. Install ffmpeg for 1080p and above."
+                "Only the options that already have sound are listed. The "
+                "higher-quality ones need a piece this app can't find right now."
             )
         if live_status == "post_live":
             warnings.append(
-                "This stream just ended and YouTube is still processing it — "
-                "the format list may be incomplete."
+                "This stream only just ended, so YouTube may not have every "
+                "quality ready yet."
             )
         if duration and duration > 3 * 3600:
             warnings.append(
@@ -165,7 +185,7 @@ class YouTubeProvider:
                 "and a long download."
             )
         if not options:
-            warnings.append("No downloadable formats were found for this video.")
+            warnings.append("There's nothing here that can be downloaded.")
 
         return MediaInfo(
             id=raw.get("id") or "",
@@ -264,6 +284,7 @@ class YouTubeProvider:
     @staticmethod
     def _base_opts(ctx: DownloadContext | None) -> dict:
         opts: dict = {
+            "logger": _QuietLogger(),
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,

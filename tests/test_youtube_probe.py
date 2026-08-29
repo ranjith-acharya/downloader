@@ -1,8 +1,11 @@
 import json
 from pathlib import Path
 import pytest
-from core.errors import LiveStreamNotSupportedError, PremiereNotStartedError
+from core.errors import (
+    AuthRequiredError, LiveStreamNotSupportedError, PremiereNotStartedError,
+)
 from core.providers.youtube import YouTubeProvider
+from tests.plain_language import offenders
 
 P = YouTubeProvider()
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -56,12 +59,12 @@ def test_upcoming_premiere_is_rejected_with_the_time():
 
 def test_post_live_video_warns_about_partial_formats():
     info = P._build_info(raw_info(live_status="post_live"), ffmpeg_available=True)
-    assert any("still processing" in w for w in info.warnings)
+    assert any("only just ended" in w for w in info.warnings)
 
 
 def test_missing_ffmpeg_produces_a_warning_and_progressive_only():
     info = P._build_info(raw_info(), ffmpeg_available=False)
-    assert any("ffmpeg" in w.lower() for w in info.warnings)
+    assert any("already have sound" in w for w in info.warnings)
     assert all(not f.needs_merge for f in info.formats)
 
 
@@ -73,7 +76,7 @@ def test_long_video_warns_about_size():
 def test_no_usable_formats_warns():
     info = P._build_info(raw_info(formats=[]), ffmpeg_available=True)
     assert info.formats == ()
-    assert any("no downloadable" in w.lower() for w in info.warnings)
+    assert any("nothing here" in w.lower() for w in info.warnings)
 
 
 def test_missing_title_falls_back():
@@ -83,7 +86,12 @@ def test_missing_title_falls_back():
 
 @pytest.mark.network
 def test_real_probe_against_a_stable_video():
-    info = P.probe("https://www.youtube.com/watch?v=YE7VzlLtp-4")
+    try:
+        info = P.probe("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+    except AuthRequiredError as exc:
+        # YouTube bot-checks individual videos on its own schedule. That is a
+        # correct outcome, not a broken extractor, so don't report it as one.
+        pytest.skip(f"YouTube is gating this video right now: {exc}")
     assert info.formats
     assert info.duration and info.duration > 0
 
@@ -125,3 +133,25 @@ def test_tags_are_deduplicated_and_stripped():
 def test_a_null_description_becomes_an_empty_string():
     info = P._build_info(raw_info(description=None), ffmpeg_available=True)
     assert info.description == ""
+
+
+# ---------- warnings are for the person, not the maintainer ----------
+
+def test_every_warning_reads_as_plain_english():
+    scenarios = [
+        P._build_info(raw_info(), ffmpeg_available=False),
+        P._build_info(raw_info(live_status="post_live"), ffmpeg_available=True),
+        P._build_info(raw_info(duration=36000), ffmpeg_available=True),
+        P._build_info(raw_info(formats=[]), ffmpeg_available=True),
+    ]
+    bad = [(w, offenders(w)) for info in scenarios for w in info.warnings if offenders(w)]
+    assert not bad, f"developer-facing warnings: {bad}"
+
+
+def test_the_note_on_a_merged_format_does_not_say_video_only():
+    info = P._build_info(raw_info(), ffmpeg_available=True)
+    merged = [f for f in info.formats if f.needs_merge]
+    assert merged
+    for fmt in merged:
+        assert "video only" not in (fmt.note or "").lower()
+        assert offenders(fmt.note) == []

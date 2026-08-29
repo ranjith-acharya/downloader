@@ -1,9 +1,15 @@
 """Exception taxonomy and yt-dlp error classification.
 
 Every user-visible failure is a DownloaderError carrying a code, a message
-written for a human, and a hint naming the fix.
+written for a human, and a hint naming the fix. The raw text underneath goes
+to the log and never to the screen: it is written for whoever maintains
+yt-dlp, and the one thing a person reading it cannot do is act on it.
 """
 from __future__ import annotations
+
+import logging
+
+log = logging.getLogger(__name__)
 
 
 class DownloaderError(Exception):
@@ -11,9 +17,13 @@ class DownloaderError(Exception):
     http_status = 500
     hint: str | None = None
 
-    def __init__(self, message: str, hint: str | None = None) -> None:
+    def __init__(self, message: str, hint: str | None = None, *,
+                 detail: str | None = None) -> None:
         super().__init__(message)
         self.user_message = message
+        # What actually went wrong, for the log. Deliberately absent from
+        # to_dict() so it cannot leak into a response by accident.
+        self.detail = detail
         if hint is not None:
             self.hint = hint
 
@@ -69,13 +79,13 @@ class AuthRequiredError(DownloaderError):
 class GeoBlockedError(DownloaderError):
     code = "GEO_BLOCKED"
     http_status = 403
-    hint = "The block is on YouTube's side, so there's nothing this app can do about it."
+    hint = "The block is on YouTube's side, so there's nothing this app can do."
 
 
 class RateLimitedError(DownloaderError):
     code = "RATE_LIMITED"
     http_status = 429
-    hint = "Wait a few minutes and try again — YouTube is asking you to slow down."
+    hint = "Wait a few minutes, then try again."
 
 
 class NetworkError(DownloaderError):
@@ -83,7 +93,9 @@ class NetworkError(DownloaderError):
     is unusable. Whatever was already downloaded is kept and can be resumed."""
     code = "NETWORK_ERROR"
     http_status = 502
-    hint = "Reconnect and pick up where it left off."
+    # Also raised while looking a video up, where there is nothing yet to
+    # resume — so this has to read sensibly in both places.
+    hint = "Check your connection, then try again."
 
 
 class ProbeTimeoutError(DownloaderError):
@@ -95,8 +107,7 @@ class ProbeTimeoutError(DownloaderError):
 class FFmpegMissingError(DownloaderError):
     code = "FFMPEG_MISSING"
     http_status = 500
-    hint = ("A component called ffmpeg is missing. Without it only the lower-quality "
-            "formats can be downloaded.")
+    hint = "Pick one of the other options — those don't need it."
 
 
 class DiskFullError(DownloaderError):
@@ -126,14 +137,13 @@ class JobConflictError(DownloaderError):
 class ExtractionFailedError(DownloaderError):
     code = "EXTRACTION_FAILED"
     http_status = 502
-    hint = ("YouTube changed something this app hasn't caught up with yet. "
-            "An update is needed — see the README.")
+    hint = "This is usually temporary. Try again in a few minutes."
 
 
 # Ordered most-specific first. A yt-dlp wording change is a one-line fix here.
 _PATTERNS: list[tuple[tuple[str, ...], type[DownloaderError], str]] = [
     (("not a bot",), AuthRequiredError,
-     "YouTube is asking this download to prove it isn't a bot."),
+     "YouTube wants to check that a real person is asking for this."),
     (("confirm your age", "age-restricted", "age restricted"), AuthRequiredError,
      "This video is age-restricted."),
     (("members-only", "members only", "channel's members"), AuthRequiredError,
@@ -150,7 +160,7 @@ _PATTERNS: list[tuple[tuple[str, ...], type[DownloaderError], str]] = [
     (("in your country", "blocked it on copyright grounds"), GeoBlockedError,
      "This video is blocked in your region."),
     (("http error 429", "too many requests"), RateLimitedError,
-     "YouTube is rate-limiting you right now."),
+     "YouTube is asking you to slow down."),
     (("live event will begin", "premieres in", "is not currently live"),
      PremiereNotStartedError, "This hasn't started yet."),
     # A dropped connection surfaces under a lot of different wordings, and
@@ -165,15 +175,22 @@ _PATTERNS: list[tuple[tuple[str, ...], type[DownloaderError], str]] = [
       "winerror 11001", "giving up after"), NetworkError,
      "The connection dropped."),
     (("ffmpeg is not installed", "ffmpeg not found", "ffprobe and ffmpeg not found"),
-     FFmpegMissingError, "ffmpeg is required to merge or convert this format."),
+     FFmpegMissingError, "This app is missing a piece it needs to build that file."),
 ]
 
 
 def classify_ytdlp_error(raw: str) -> DownloaderError:
-    """Turn a yt-dlp DownloadError message into a typed, explainable error."""
+    """Turn a yt-dlp DownloadError message into a typed, explainable error.
+
+    Anything that matches no pattern still gets a sentence a person can read.
+    Passing the raw text through instead — which is what this used to do —
+    put socket error numbers and Python exception names on screen, which
+    tells the reader nothing they can act on.
+    """
     low = (raw or "").lower()
     for needles, cls, message in _PATTERNS:
         if any(n in low for n in needles):
-            return cls(message)
-    cleaned = (raw or "").strip().removeprefix("ERROR: ").strip()
-    return ExtractionFailedError(cleaned or "Extraction failed.")
+            return cls(message, detail=raw)
+    log.warning("unclassified yt-dlp error: %s", (raw or "").strip())
+    return ExtractionFailedError(
+        "Something went wrong while getting this video.", detail=raw)

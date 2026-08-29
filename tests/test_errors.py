@@ -4,6 +4,8 @@ from core.errors import (
     RateLimitedError, NetworkError, PremiereNotStartedError, FFmpegMissingError,
     ExtractionFailedError, classify_ytdlp_error,
 )
+from core.errors import _PATTERNS
+from tests.plain_language import offenders
 
 
 def test_to_dict_shape():
@@ -40,15 +42,19 @@ def test_bot_check_beats_generic_signin():
     # "Sign in to confirm you're not a bot" must not be classified as an age gate.
     err = classify_ytdlp_error("ERROR: Sign in to confirm you're not a bot")
     assert isinstance(err, AuthRequiredError)
-    assert "bot" in err.user_message.lower()
+    assert "real person" in err.user_message.lower()
     assert err.hint is None, "nothing actionable to add"
 
 
-def test_unmatched_surfaces_verbatim():
-    err = classify_ytdlp_error("ERROR: something nobody has ever seen")
+def test_unmatched_is_explained_in_english_and_logged_verbatim(caplog):
+    raw = "ERROR: unable to extract yt initial data; [Errno 11001] getaddrinfo"
+    with caplog.at_level("WARNING"):
+        err = classify_ytdlp_error(raw)
+
     assert isinstance(err, ExtractionFailedError)
-    assert "something nobody has ever seen" in err.user_message
-    assert "update" in (err.hint or "").lower()
+    assert raw not in err.user_message, "yt-dlp's own words are not for the user"
+    assert err.detail == raw, "but they must survive for whoever debugs this"
+    assert raw in caplog.text
 
 
 def test_all_subclasses_have_distinct_codes():
@@ -115,3 +121,48 @@ def test_every_way_the_connection_can_drop_is_a_network_error(raw):
 def test_a_genuinely_missing_video_is_still_not_a_network_error():
     err = classify_ytdlp_error("ERROR: [youtube] abc: Video unavailable")
     assert not isinstance(err, NetworkError)
+
+
+# ---------- nothing on screen is written for a developer ----------
+
+# Genuine yt-dlp output, including the one that reached a real user's screen.
+RAW_YTDLP_ERRORS = [
+    "ERROR: [download] Got error: [Errno 11001] getaddrinfo failed. "
+    "Giving up after 10 retries",
+    "ERROR: unable to extract yt initial data; please report this issue on "
+    "https://github.com/yt-dlp/yt-dlp/issues",
+    "ERROR: [youtube] xWHHNY6e_hA: Failed to extract any player response",
+    "ERROR: Postprocessing: ffmpeg exited with code 1",
+    "ERROR: 'NoneType' object has no attribute 'get'",
+    "ERROR: [youtube] abc: Unable to extract video data; please report",
+    "ERROR: unable to write data: [Errno 28] No space left on device",
+    "ERROR: Traceback (most recent call last): KeyError: 'formats'",
+    "ERROR: fragment 3 not found, unable to continue",
+    "",
+]
+
+
+@pytest.mark.parametrize("raw", RAW_YTDLP_ERRORS)
+def test_no_raw_yt_dlp_text_ever_reaches_the_user(raw):
+    err = classify_ytdlp_error(raw)
+    shown = f"{err.user_message} {err.hint or ''}"
+    assert not offenders(shown), (
+        f"this would be shown to a user: {shown!r} from {raw!r}")
+
+
+def test_no_message_or_hint_talks_to_a_developer():
+    """Every hint on every error class, and every classified message."""
+    bad = []
+    for cls in _all_subclasses(DownloaderError):
+        for word in offenders(cls.hint):
+            bad.append((cls.code, "hint", word))
+    for _needles, cls, message in _PATTERNS:
+        for word in offenders(message):
+            bad.append((cls.code, "message", word))
+    assert not bad, f"developer-facing text: {bad}"
+
+
+def test_the_raw_text_is_still_kept_for_the_log():
+    err = classify_ytdlp_error("ERROR: Sign in to confirm your age")
+    assert err.detail == "ERROR: Sign in to confirm your age"
+    assert "detail" not in err.to_dict(), "the log's copy must not be served"

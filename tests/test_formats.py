@@ -42,7 +42,7 @@ def test_vp9_only_bucket_falls_through_to_vp9(normal):
 def test_merge_rows_are_flagged_and_carry_a_note(normal):
     row = next(f for f in curate(normal) if f.height == 1080 and f.fps == 30)
     assert row.needs_merge is True
-    assert "merged" in (row.note or "")
+    assert "sound" in (row.note or "").lower()
     assert row.selector == "137+bestaudio[ext=m4a]/137+bestaudio"
     assert row.merge_container == "mp4/mkv"
 

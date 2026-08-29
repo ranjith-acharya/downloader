@@ -5,6 +5,7 @@ makes this file testable in milliseconds with no network.
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import uuid
@@ -17,6 +18,8 @@ from typing import Callable
 from core.errors import (
     DownloadCancelled, DownloaderError, JobConflictError, NetworkError,
 )
+
+log = logging.getLogger(__name__)
 
 
 class JobState(str, Enum):
@@ -135,7 +138,7 @@ class JobRegistry:
             event = self._cancels.get(job_id)
             in_postprocess = job.state in _POSTPROCESS_STATES
             job.state = JobState.CANCELLING
-            job.phase = ("Cancelling — finishing the merge first" if in_postprocess
+            job.phase = ("Cancelling — finishing up first" if in_postprocess
                          else "Cancelling")
             snap = self._snapshot_locked(job)
         if event:
@@ -161,11 +164,14 @@ class JobRegistry:
         except DownloaderError as exc:
             self._finish(job_id, JobState.FAILED, exc.user_message,
                          error=exc.to_dict(), resumable=isinstance(exc, NetworkError))
-        except Exception as exc:  # never let a worker die silently
-            self._finish(job_id, JobState.FAILED, "Unexpected failure", error={
+        except Exception:  # never let a worker die silently
+            # The class name and repr of a Python exception mean nothing to
+            # the person watching the bar. They belong in the log.
+            log.exception("download job %s failed unexpectedly", job_id)
+            self._finish(job_id, JobState.FAILED, "Something went wrong", error={
                 "code": "INTERNAL_ERROR",
-                "message": f"{type(exc).__name__}: {exc}",
-                "hint": "This is a bug. The server log has the traceback.",
+                "message": "Something went wrong and the download stopped.",
+                "hint": "Try again. If it keeps happening, restart the app.",
             })
         else:
             if cancel.is_set():

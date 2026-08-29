@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from core.models import FormatOption
 
-_MERGE_NOTE = "video only — audio is merged in automatically"
+_MERGE_NOTE = "sound included — combined for you automatically"
 
 
 def _vcodec_rank(vcodec: str | None) -> int:
@@ -215,7 +215,7 @@ def _audio_options(audios, best_m4a, best_opus, ffmpeg_available,
             filesize_is_estimate=estimated_size is not None,
             source_filesize=source_size,
             postprocess="mp3-320",
-            note="re-encoded from YouTube's audio — plays anywhere",
+            note="works on any player",
         ))
     return rows
 
