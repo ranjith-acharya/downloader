@@ -227,6 +227,10 @@ class JobRegistry:
     def _snapshot_locked(self, job: Job) -> dict:
         return {
             "id": job.id,
+            # url and format_key let a reloaded page rebuild the format list
+            # and light up the row the download actually belongs to.
+            "url": job.url,
+            "format_key": job.format_key,
             "state": job.state,
             "phase": job.phase,
             "percent": _percent(job),

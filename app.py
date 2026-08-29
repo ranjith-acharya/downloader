@@ -8,8 +8,11 @@ from urllib.parse import urlparse, urlsplit
 import yt_dlp
 from flask import Flask, jsonify, render_template, request
 
-from config import Settings, detect_ffmpeg, load_settings
-from core.errors import DownloaderError, UnsupportedUrlError
+from config import Settings, detect_ffmpeg, load_settings, save_download_dir
+from core.errors import (
+    DownloaderError, JobConflictError, StorageError, UnsupportedUrlError,
+)
+from core.folder_dialog import choose_folder
 from core.jobs import JobRegistry, JobReporter, JobState
 from core.models import DownloadContext
 from core.probe_cache import ProbeCache
@@ -19,7 +22,8 @@ from core.sinks import LocalDiskSink
 log = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings | None = None, provider_override=None) -> Flask:
+def create_app(settings: Settings | None = None, provider_override=None,
+               folder_chooser=None) -> Flask:
     settings = settings or load_settings()
     ffmpeg_ok, ffmpeg_location, ffmpeg_version = detect_ffmpeg(settings.ffmpeg_location)
 
@@ -34,6 +38,7 @@ def create_app(settings: Settings | None = None, provider_override=None) -> Flas
         "cache": ProbeCache(),
         "ffmpeg": (ffmpeg_ok, ffmpeg_location, ffmpeg_version),
         "provider_override": provider_override,
+        "choose_folder": folder_chooser or choose_folder,
     }
 
     # ---------- guards ----------
@@ -71,14 +76,43 @@ def create_app(settings: Settings | None = None, provider_override=None) -> Flas
 
     @app.get("/api/health")
     def health():
-        ok, _location, version = app.extensions["ytdl"]["ffmpeg"]
+        state = app.extensions["ytdl"]
+        ok, _location, version = state["ffmpeg"]
+        current = state["sink"].download_dir
         return jsonify({
             "ffmpeg": ok,
             "ffmpeg_version": version,
             "yt_dlp_version": yt_dlp.version.__version__,
-            "download_dir": str(settings.download_dir),
-            "download_dir_writable": settings.download_dir.is_dir(),
+            "download_dir": str(current),
+            "download_dir_writable": current.is_dir(),
         })
+
+    @app.get("/api/settings")
+    def get_settings():
+        state = app.extensions["ytdl"]
+        ok, _location, version = state["ffmpeg"]
+        return jsonify({
+            "download_dir": str(state["sink"].download_dir),
+            "ffmpeg": ok,
+            "ffmpeg_version": version,
+            "yt_dlp_version": yt_dlp.version.__version__,
+        })
+
+    @app.post("/api/settings")
+    def set_settings():
+        raw = ((request.get_json(silent=True) or {}).get("download_dir") or "").strip()
+        if not raw:
+            raise StorageError("No folder was given.")
+        return _apply_download_dir(app, Path(raw))
+
+    @app.post("/api/folder/browse")
+    def browse_folder():
+        state = app.extensions["ytdl"]
+        _require_idle(state)
+        chosen = state["choose_folder"](state["sink"].download_dir)
+        if chosen is None:
+            return jsonify({"cancelled": True})
+        return _apply_download_dir(app, Path(chosen))
 
     @app.post("/api/probe")
     def probe():
@@ -171,6 +205,27 @@ def _is_loopback(host_header: str) -> bool:
         return False
     hostname = (urlsplit(f"//{host_header}").hostname or "").lower()
     return hostname in _LOOPBACK_HOSTS
+
+
+def _require_idle(state: dict) -> None:
+    """A running job already holds a sink. Moving the folder under it would
+    have it commit somewhere the user no longer expects."""
+    active = state["registry"].active_snapshot()
+    if active is not None:
+        raise JobConflictError(
+            f'Can\'t change the folder while "{active["title"]}" is downloading.'
+        )
+
+
+def _apply_download_dir(app: Flask, path: Path):
+    state = app.extensions["ytdl"]
+    _require_idle(state)
+    settings: Settings = state["settings"]
+    sink = LocalDiskSink(path, settings.max_path_len)
+    sink.ensure_writable()          # raises StorageError naming the problem
+    state["sink"] = sink
+    save_download_dir(sink.download_dir)
+    return jsonify({"download_dir": str(sink.download_dir)})
 
 
 def _provider_for(app: Flask, url: str):

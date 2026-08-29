@@ -1,6 +1,7 @@
 """Settings, read from the environment with sane defaults."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -42,10 +43,34 @@ class Settings:
     job_history_max: int = 20
 
 
+# One key, written next to the app: the folder last chosen in the UI. Not a
+# database — just enough that you don't re-pick your downloads folder every
+# time the app starts.
+STATE_FILE = Path(__file__).parent / "settings.json"
+
+
+def load_saved_download_dir() -> Path | None:
+    try:
+        saved = json.loads(STATE_FILE.read_text(encoding="utf-8")).get("download_dir")
+        return Path(saved) if saved else None
+    except (OSError, ValueError):
+        return None
+
+
+def save_download_dir(path: Path) -> None:
+    try:
+        STATE_FILE.write_text(json.dumps({"download_dir": str(path)}, indent=2),
+                              encoding="utf-8")
+    except OSError:
+        pass  # a folder that doesn't stick is worth less than a crash
+
+
 def load_settings() -> Settings:
     default_dir = Path.home() / "Downloads" / "yt_downloader"
+    # An explicit UI choice wins over the .env default: last action taken wins.
+    chosen_dir = load_saved_download_dir() or os.environ.get("DOWNLOAD_DIR") or default_dir
     return Settings(
-        download_dir=Path(os.environ.get("DOWNLOAD_DIR") or default_dir).expanduser(),
+        download_dir=Path(chosen_dir).expanduser(),
         host="127.0.0.1",  # never configurable: see the spec's security section
         port=_int("PORT", 5000),
         ffmpeg_location=_str("FFMPEG_LOCATION"),

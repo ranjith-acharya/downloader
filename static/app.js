@@ -2,43 +2,41 @@
 
 const $ = (id) => document.getElementById(id);
 const POLL_MS = 750;
+const TYPING_DEBOUNCE_MS = 600;
+const TERMINAL = ["completed", "failed", "cancelled"];
+const LOOKS_LIKE_YOUTUBE = /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)\/\S/i;
 
-let current = null;   // { url, formats: [] }
+const state = {
+  url: null,
+  formats: [],
+  tab: "video",
+  jobId: null,
+  jobKey: null,        // which format row owns the running job
+  jobSnapshot: null,
+  savedInRow: null,    // { key, filename } after a success
+};
+
 let pollTimer = null;
-let activeJobId = null;
+let typingTimer = null;
+let lastProbedUrl = null;
 
-// ---------- helpers ----------
+// ---------- transport ----------
 
 async function api(path, options = {}) {
   const res = await fetch(path, options);
   if (res.status === 204) return null;
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    const err = (body && body.error) || { message: `Request failed (${res.status})` };
-    throw err;
+    throw (body && body.error) || { message: `Request failed (${res.status})` };
   }
   return body;
 }
 
 const postJSON = (path, payload) =>
   api(path, { method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(payload) });
+              body: JSON.stringify(payload || {}) });
 
-function showError(err) {
-  const box = $("error");
-  box.innerHTML = "";
-  const strong = document.createElement("strong");
-  strong.textContent = err.message || "Something went wrong.";
-  box.appendChild(strong);
-  if (err.hint) {
-    const span = document.createElement("span");
-    span.textContent = err.hint;
-    box.appendChild(span);
-  }
-  box.hidden = false;
-}
-
-const clearError = () => { $("error").hidden = true; };
+// ---------- formatting ----------
 
 function humanSize(bytes) {
   if (!bytes) return "size unknown";
@@ -58,30 +56,76 @@ function humanEta(seconds) {
   return m ? `${m}m ${s}s` : `${s}s`;
 }
 
-// ---------- probe ----------
+// ---------- errors ----------
 
-$("probe-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
+function showError(err) {
+  const box = $("error");
+  box.innerHTML = "";
+  const strong = document.createElement("strong");
+  strong.textContent = err.message || "Something went wrong.";
+  box.appendChild(strong);
+  if (err.hint) {
+    const span = document.createElement("span");
+    span.textContent = err.hint;
+    box.appendChild(span);
+  }
+  box.hidden = false;
+}
+
+const clearError = () => { $("error").hidden = true; };
+
+// ---------- probing ----------
+
+async function doProbe(url) {
   clearError();
-  const url = $("url").value.trim();
-  if (!url) return;
+  lastProbedUrl = url;
   $("probe-btn").disabled = true;
   $("probe-btn").textContent = "Reading…";
   try {
     const data = await postJSON("/api/probe", { url });
-    current = { url, formats: data.formats };
+    state.url = url;
+    state.formats = data.formats;
+    state.savedInRow = null;
     renderMedia(data.media);
     renderWarnings(data.warnings);
-    renderFormats(data.formats);
+    renderTabs();
+    renderFormats();
     renderRaw(data.raw_formats);
+    $("formats").hidden = false;
   } catch (err) {
     showError(err);
+    lastProbedUrl = null;   // let them retry the same URL after a failure
+    state.formats = [];
     $("media").hidden = $("formats").hidden = $("warnings").hidden = true;
   } finally {
     $("probe-btn").disabled = false;
     $("probe-btn").textContent = "Get formats";
   }
+}
+
+function maybeAutoProbe() {
+  const url = $("url").value.trim();
+  if (!url || url === lastProbedUrl) return;
+  // Only fire once it plausibly looks like a link, so typing doesn't probe
+  // half a URL. The server remains the authority on what is valid.
+  if (!LOOKS_LIKE_YOUTUBE.test(url)) return;
+  doProbe(url);
+}
+
+$("url").addEventListener("paste", () => setTimeout(maybeAutoProbe, 0));
+$("url").addEventListener("input", () => {
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(maybeAutoProbe, TYPING_DEBOUNCE_MS);
 });
+
+$("probe-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  clearTimeout(typingTimer);
+  const url = $("url").value.trim();
+  if (url) doProbe(url);
+});
+
+// ---------- media + warnings ----------
 
 function renderMedia(media) {
   $("thumb").src = media.thumbnail || "";
@@ -103,45 +147,221 @@ function renderWarnings(warnings) {
   box.hidden = false;
 }
 
-function renderFormats(formats) {
+// ---------- tabs ----------
+
+const formatsFor = (kind) => state.formats.filter((f) => f.kind === kind);
+
+function renderTabs() {
+  for (const tab of document.querySelectorAll(".tab")) {
+    const kind = tab.dataset.kind;
+    const count = formatsFor(kind).length;
+    tab.textContent = `${kind === "video" ? "Video" : "Audio"} (${count})`;
+    tab.classList.toggle("is-active", kind === state.tab);
+  }
+}
+
+for (const tab of document.querySelectorAll(".tab")) {
+  tab.addEventListener("click", () => {
+    state.tab = tab.dataset.kind;
+    renderTabs();
+    renderFormats();
+  });
+}
+
+// ---------- format rows ----------
+
+function renderFormats() {
   const list = $("format-list");
   list.innerHTML = "";
-  for (const fmt of formats) {
-    const li = document.createElement("li");
+  const rows = formatsFor(state.tab);
 
-    const main = document.createElement("div");
-    const label = document.createElement("div");
-    label.className = "label";
-    label.textContent = fmt.label;
-    main.appendChild(label);
-    if (fmt.note) {
-      const note = document.createElement("div");
-      note.className = "note";
-      note.textContent = fmt.note;
-      main.appendChild(note);
-    }
-    li.appendChild(main);
-
-    const size = document.createElement("span");
-    size.className = "size";
-    size.textContent = (fmt.filesize_is_estimate ? "~" : "") + humanSize(fmt.filesize);
-    li.appendChild(size);
-
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = "Download";
-    button.addEventListener("click", () => startDownload(fmt.key, button));
-    li.appendChild(button);
-
-    list.appendChild(li);
+  const empty = $("empty-tab");
+  if (!rows.length) {
+    empty.textContent = state.tab === "audio"
+      ? "This video has no audio-only formats."
+      : "This video has no downloadable video formats.";
+    empty.hidden = false;
+    return;
   }
-  $("formats").hidden = false;
+  empty.hidden = true;
+
+  for (const fmt of rows) list.appendChild(buildRow(fmt));
 }
+
+function buildRow(fmt) {
+  const li = document.createElement("li");
+  li.dataset.key = fmt.key;
+
+  const main = document.createElement("div");
+  main.className = "row-main";
+
+  const label = document.createElement("div");
+  label.className = "label";
+  label.textContent = fmt.label;
+  main.appendChild(label);
+
+  if (fmt.note) {
+    const note = document.createElement("div");
+    note.className = "note";
+    note.textContent = fmt.note;
+    main.appendChild(note);
+  }
+  li.appendChild(main);
+
+  const size = document.createElement("span");
+  size.className = "size";
+  size.textContent = (fmt.filesize_is_estimate ? "~" : "") + humanSize(fmt.filesize);
+  li.appendChild(size);
+
+  if (state.jobKey === fmt.key && state.jobSnapshot) {
+    li.appendChild(buildProgress(state.jobSnapshot));
+    li.classList.add("is-running");
+  } else if (state.savedInRow && state.savedInRow.key === fmt.key) {
+    li.appendChild(buildSaved(state.savedInRow.filename));
+  } else {
+    li.appendChild(buildDownloadButton(fmt));
+  }
+  return li;
+}
+
+function buildDownloadButton(fmt) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "download-btn";
+  button.textContent = "Download";
+  button.disabled = Boolean(state.jobId);
+  button.addEventListener("click", () => startDownload(fmt.key));
+  return button;
+}
+
+function buildSaved(filename) {
+  const wrap = document.createElement("div");
+  wrap.className = "row-saved";
+  wrap.title = filename;
+  wrap.textContent = `✓ Saved`;
+  return wrap;
+}
+
+function buildProgress(snap) {
+  const wrap = document.createElement("div");
+  wrap.className = "row-progress";
+
+  const bar = document.createElement("div");
+  bar.className = "row-bar";
+  const fill = document.createElement("div");
+  fill.className = "row-bar-fill";
+  bar.appendChild(fill);
+
+  const stats = document.createElement("div");
+  stats.className = "row-stats";
+
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "row-cancel";
+  cancel.title = "Cancel";
+  cancel.textContent = "✕";
+  cancel.addEventListener("click", cancelActiveJob);
+
+  const barRow = document.createElement("div");
+  barRow.className = "row-bar-line";
+  barRow.appendChild(bar);
+  barRow.appendChild(cancel);
+
+  wrap.appendChild(barRow);
+  wrap.appendChild(stats);
+  paintProgress(wrap, snap);
+  return wrap;
+}
+
+function paintProgress(wrap, snap) {
+  wrap.querySelector(".row-bar-fill").style.width = `${snap.percent}%`;
+  const stats = wrap.querySelector(".row-stats");
+  stats.textContent = snap.state === "downloading"
+    ? `${snap.percent}% · ${humanSpeed(snap.speed)} · ${humanEta(snap.eta)} left`
+    : `${snap.percent}% · ${snap.phase}`;
+}
+
+// Patch the live row in place so the bar doesn't flicker on every poll.
+function updateRunningRow() {
+  if (!state.jobKey || !state.jobSnapshot) return;
+  const li = $("format-list").querySelector(`li[data-key="${CSS.escape(state.jobKey)}"]`);
+  const wrap = li && li.querySelector(".row-progress");
+  if (wrap) paintProgress(wrap, state.jobSnapshot);
+  else renderFormats();   // the row isn't on screen (tab switched); rebuild
+}
+
+// ---------- download lifecycle ----------
+
+async function startDownload(formatKey) {
+  clearError();
+  state.savedInRow = null;
+  state.jobKey = formatKey;
+  state.jobSnapshot = { state: "queued", percent: 0, phase: "Starting…",
+                        speed: null, eta: null };
+  renderFormats();
+  try {
+    const { job_id } = await postJSON("/api/download",
+      { url: state.url, format_key: formatKey });
+    state.jobId = job_id;
+    renderFormats();
+    poll();
+  } catch (err) {
+    showError(err);
+    resetJob();
+  }
+}
+
+function resetJob() {
+  clearTimeout(pollTimer);
+  state.jobId = null;
+  state.jobKey = null;
+  state.jobSnapshot = null;
+  renderFormats();
+}
+
+async function cancelActiveJob() {
+  if (!state.jobId) return;
+  try {
+    const snap = await api(`/api/jobs/${state.jobId}`, { method: "DELETE" });
+    state.jobSnapshot = snap;
+    if (TERMINAL.includes(snap.state)) resetJob();
+    else updateRunningRow();
+  } catch (err) {
+    showError(err);
+    resetJob();
+  }
+}
+
+async function poll() {
+  clearTimeout(pollTimer);
+  if (!state.jobId) return;
+  let snap;
+  try {
+    snap = await api(`/api/jobs/${state.jobId}`);
+  } catch (err) {
+    showError(err);
+    resetJob();
+    return;
+  }
+  state.jobSnapshot = snap;
+
+  if (TERMINAL.includes(snap.state)) {
+    if (snap.state === "completed") state.savedInRow = { key: state.jobKey, filename: snap.filename };
+    if (snap.state === "failed") showError(snap.error || { message: "Download failed." });
+    // Cancelled leaves nothing behind, exactly as the server does.
+    resetJob();
+    return;
+  }
+  updateRunningRow();
+  pollTimer = setTimeout(poll, POLL_MS);
+}
+
+// ---------- raw table (hidden for now, kept working) ----------
 
 function renderRaw(rows) {
   const body = $("raw-table").querySelector("tbody");
   body.innerHTML = "";
-  for (const row of rows) {
+  for (const row of rows || []) {
     const tr = document.createElement("tr");
     for (const value of [row.format_id, row.ext, row.resolution, row.fps,
                          row.vcodec, row.acodec, row.tbr, row.note, row.protocol]) {
@@ -157,89 +377,26 @@ $("show-all").addEventListener("change", (event) => {
   $("raw-wrap").hidden = !event.target.checked;
 });
 
-// ---------- download ----------
+// ---------- save location ----------
 
-async function startDownload(formatKey, button) {
+function paintFolder(path) {
+  $("folder-path").textContent = path;
+  $("folder-path").title = path;
+}
+
+$("change-folder").addEventListener("click", async () => {
+  const button = $("change-folder");
+  button.disabled = true;
+  button.textContent = "Choose…";
   clearError();
-  setAllDownloadButtons(true);
-  button.textContent = "Starting…";
   try {
-    const { job_id } = await postJSON("/api/download",
-      { url: current.url, format_key: formatKey });
-    attachToJob(job_id);
+    const body = await postJSON("/api/folder/browse");
+    if (body && body.download_dir) paintFolder(body.download_dir);
   } catch (err) {
     showError(err);
-    setAllDownloadButtons(false);
   } finally {
-    button.textContent = "Download";
-  }
-}
-
-function setAllDownloadButtons(disabled) {
-  for (const b of $("format-list").querySelectorAll("button")) b.disabled = disabled;
-}
-
-function attachToJob(jobId) {
-  activeJobId = jobId;
-  $("job").hidden = false;
-  $("job-result").hidden = true;
-  $("cancel-btn").disabled = false;
-  poll();
-}
-
-async function poll() {
-  clearTimeout(pollTimer);
-  if (!activeJobId) return;
-  try {
-    const snap = await api(`/api/jobs/${activeJobId}`);
-    renderJob(snap);
-    if (["completed", "failed", "cancelled"].includes(snap.state)) {
-      activeJobId = null;
-      setAllDownloadButtons(false);
-      return;
-    }
-  } catch (err) {
-    showError(err);
-    activeJobId = null;
-    setAllDownloadButtons(false);
-    return;
-  }
-  pollTimer = setTimeout(poll, POLL_MS);
-}
-
-function renderJob(snap) {
-  $("job-phase").textContent = snap.phase;
-  $("bar-fill").style.width = `${snap.percent}%`;
-  $("job-stats").textContent = snap.state === "downloading"
-    ? `${snap.percent}% · ${humanSize(snap.downloaded_bytes)} · ` +
-      `${humanSpeed(snap.speed)} · ${humanEta(snap.eta)} left`
-    : `${snap.percent}%`;
-
-  const result = $("job-result");
-  if (snap.state === "completed") {
-    result.textContent = `Saved: ${snap.filename}`;
-    result.style.color = "var(--ok)";
-    result.hidden = false;
-    $("cancel-btn").disabled = true;
-  } else if (snap.state === "failed") {
-    result.hidden = true;
-    showError(snap.error || { message: "Download failed." });
-    $("cancel-btn").disabled = true;
-  } else if (snap.state === "cancelled") {
-    result.textContent = "Cancelled. Nothing was saved.";
-    result.style.color = "var(--muted)";
-    result.hidden = false;
-    $("cancel-btn").disabled = true;
-  }
-}
-
-$("cancel-btn").addEventListener("click", async () => {
-  if (!activeJobId) return;
-  $("cancel-btn").disabled = true;
-  try {
-    renderJob(await api(`/api/jobs/${activeJobId}`, { method: "DELETE" }));
-  } catch (err) {
-    showError(err);
+    button.disabled = false;
+    button.textContent = "Change…";
   }
 });
 
@@ -247,25 +404,30 @@ $("cancel-btn").addEventListener("click", async () => {
 
 (async function init() {
   try {
-    const health = await api("/api/health");
-    $("footer").textContent =
-      `yt-dlp ${health.yt_dlp_version} · ffmpeg ${health.ffmpeg_version || "missing"}` +
-      ` · saving to ${health.download_dir}`;
-    if (!health.ffmpeg) {
+    const settings = await api("/api/settings");
+    paintFolder(settings.download_dir);
+    if (!settings.ffmpeg) {
       const banner = $("banner");
       banner.textContent =
         "ffmpeg wasn't found, so 1080p and above can't be merged and MP3 " +
         "conversion is off. Install ffmpeg and put it on PATH, then restart.";
       banner.hidden = false;
     }
-  } catch { /* the footer is a nicety, not a requirement */ }
+  } catch { /* nothing worth interrupting the user for */ }
 
-  // Re-attach to a download still running from a previous page load.
+  // Re-attach to a download still running from a previous page load. Probe the
+  // job's own URL first so there is a format list for its row to live in.
   try {
     const active = await api("/api/jobs/active");
     if (active) {
-      attachToJob(active.id);
-      setAllDownloadButtons(true);
+      state.jobId = active.id;
+      state.jobKey = active.format_key || null;
+      state.jobSnapshot = active;
+      if (active.url) {
+        $("url").value = active.url;
+        await doProbe(active.url);
+      }
+      poll();
     }
   } catch { /* nothing running */ }
 })();

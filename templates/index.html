@@ -20,6 +20,12 @@
     <button id="probe-btn" type="submit">Get formats</button>
   </form>
 
+  <div class="folder-row">
+    <span class="folder-label">Saving to</span>
+    <span id="folder-path" class="folder-path">…</span>
+    <button id="change-folder" type="button" class="ghost">Change…</button>
+  </div>
+
   <div id="error" class="error" hidden></div>
 
   <section id="media" class="media" hidden>
@@ -33,30 +39,25 @@
   <section id="warnings" class="warnings" hidden></section>
 
   <section id="formats" hidden>
-    <div class="formats-head">
-      <h3>Available formats</h3>
-      <label class="toggle"><input type="checkbox" id="show-all"> Show all formats</label>
+    <div class="tabs" role="tablist">
+      <button class="tab is-active" type="button" data-kind="video" role="tab">Video</button>
+      <button class="tab" type="button" data-kind="audio" role="tab">Audio</button>
     </div>
     <ul id="format-list" class="format-list"></ul>
-    <div id="raw-wrap" hidden>
-      <table id="raw-table" class="raw"><thead><tr>
-        <th>ID</th><th>Ext</th><th>Resolution</th><th>FPS</th>
-        <th>Video</th><th>Audio</th><th>Bitrate</th><th>Size</th><th>Protocol</th>
-      </tr></thead><tbody></tbody></table>
+    <p id="empty-tab" class="empty-tab" hidden></p>
+
+    <!-- Raw format table. Hidden for now; unhide this block and the toggle
+         below to bring the power-user view back. -->
+    <div id="raw-section" hidden>
+      <label class="toggle"><input type="checkbox" id="show-all"> Show all formats</label>
+      <div id="raw-wrap" hidden>
+        <table id="raw-table" class="raw"><thead><tr>
+          <th>ID</th><th>Ext</th><th>Resolution</th><th>FPS</th>
+          <th>Video</th><th>Audio</th><th>Bitrate</th><th>Size</th><th>Protocol</th>
+        </tr></thead><tbody></tbody></table>
+      </div>
     </div>
   </section>
-
-  <section id="job" class="job" hidden>
-    <div class="job-head">
-      <span id="job-phase">Starting</span>
-      <button id="cancel-btn" type="button">Cancel</button>
-    </div>
-    <div class="bar"><div id="bar-fill"></div></div>
-    <p id="job-stats"></p>
-    <p id="job-result" class="result" hidden></p>
-  </section>
-
-  <footer id="footer"></footer>
 </main>
 <script src="/static/app.js"></script>
 </body>

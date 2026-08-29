@@ -54,15 +54,6 @@ def provider():
     return FakeProvider()
 
 
-@pytest.fixture
-def client(tmp_path, provider):
-    settings = Settings(download_dir=tmp_path / "dl", port=5000)
-    app = create_app(settings=settings, provider_override=provider)
-    app.config["TESTING"] = True
-    with app.test_client() as c:
-        yield c
-
-
 def post(client, path, payload, **kw):
     return client.post(path, data=json.dumps(payload),
                        content_type="application/json", **kw)
@@ -196,3 +187,120 @@ def _wait_terminal(client, job_id, tries=200):
             return snap
         time.sleep(0.02)
     raise AssertionError(f"job {job_id} never reached a terminal state")
+
+
+# ---------------- save location ----------------
+
+class FakeChooser:
+    """Stands in for the native folder dialog, which cannot be unit tested."""
+
+    def __init__(self):
+        self.returns = None      # Path to return, or None to mean "cancelled"
+        self.raises = None
+        self.calls = []
+
+    def __call__(self, initial=None):
+        self.calls.append(initial)
+        if self.raises:
+            raise self.raises
+        return self.returns
+
+
+@pytest.fixture
+def chooser():
+    return FakeChooser()
+
+
+@pytest.fixture
+def client(tmp_path, provider, chooser, monkeypatch):
+    # app.py bound this name at import, so patch it there, not in config.
+    monkeypatch.setattr("app.save_download_dir", lambda path: None)
+    settings = Settings(download_dir=tmp_path / "dl", port=5000)
+    app = create_app(settings=settings, provider_override=provider,
+                     folder_chooser=chooser)
+    app.config["TESTING"] = True
+    with app.test_client() as c:
+        yield c
+
+
+def test_settings_reports_the_current_folder(client, tmp_path):
+    body = client.get("/api/settings").get_json()
+    assert body["download_dir"] == str(tmp_path / "dl")
+    assert "yt_dlp_version" in body
+
+
+def test_browse_folder_applies_the_chosen_directory(client, tmp_path, chooser):
+    target = tmp_path / "picked"
+    chooser.returns = target
+    body = client.post("/api/folder/browse", json={}).get_json()
+    assert body["download_dir"] == str(target)
+    assert target.is_dir()
+    assert client.get("/api/settings").get_json()["download_dir"] == str(target)
+
+
+def test_browse_folder_opens_at_the_current_directory(client, tmp_path, chooser):
+    chooser.returns = tmp_path / "picked"
+    client.post("/api/folder/browse", json={})
+    assert chooser.calls == [tmp_path / "dl"]
+
+
+def test_cancelling_the_dialog_changes_nothing(client, tmp_path, chooser):
+    chooser.returns = None
+    body = client.post("/api/folder/browse", json={}).get_json()
+    assert body["cancelled"] is True
+    assert client.get("/api/settings").get_json()["download_dir"] == str(tmp_path / "dl")
+
+
+def test_post_settings_sets_the_folder(client, tmp_path):
+    target = tmp_path / "typed"
+    res = client.post("/api/settings", json={"download_dir": str(target)})
+    assert res.status_code == 200
+    assert client.get("/api/settings").get_json()["download_dir"] == str(target)
+
+
+def test_post_settings_rejects_an_unusable_path(client, tmp_path):
+    blocker = tmp_path / "iamafile"
+    blocker.write_text("not a folder")
+    res = client.post("/api/settings", json={"download_dir": str(blocker)})
+    assert res.status_code == 500
+    assert res.get_json()["error"]["code"] == "STORAGE_ERROR"
+
+
+def test_post_settings_rejects_an_empty_path(client):
+    assert client.post("/api/settings", json={"download_dir": "  "}).status_code == 500
+
+
+def test_folder_cannot_change_while_a_download_runs(client, provider, tmp_path, chooser):
+    # Otherwise a job in flight would commit into a folder that moved under it.
+    provider.block = threading.Event()
+    job = post(client, "/api/download", {"url": URL, "format_key": "v-720-30"})
+    chooser.returns = tmp_path / "elsewhere"
+    browse = client.post("/api/folder/browse", json={})
+    settings = client.post("/api/settings", json={"download_dir": str(tmp_path / "x")})
+    assert browse.status_code == 409
+    assert settings.status_code == 409
+    assert browse.get_json()["error"]["code"] == "JOB_CONFLICT"
+    provider.block.set()
+    _wait_terminal(client, job.get_json()["job_id"])
+
+
+def test_downloads_land_in_the_newly_chosen_folder(client, tmp_path, chooser):
+    target = tmp_path / "picked"
+    chooser.returns = target
+    client.post("/api/folder/browse", json={})
+    res = post(client, "/api/download", {"url": URL, "format_key": "v-720-30"})
+    _wait_terminal(client, res.get_json()["job_id"])
+    assert (target / "Never Gonna Give You Up.mp4").exists()
+    assert not list((tmp_path / "dl").glob("*.mp4"))
+
+
+def test_active_job_snapshot_carries_url_and_format_key(client, provider):
+    # A reloaded page needs both to rebuild the list and light the right row.
+    provider.block = threading.Event()
+    job_id = post(client, "/api/download",
+                  {"url": URL, "format_key": "v-720-30"}).get_json()["job_id"]
+    active = client.get("/api/jobs/active").get_json()
+    assert active["format_key"] == "v-720-30"
+    assert active["url"] == URL
+    provider.block.set()
+    _wait_terminal(client, job_id)
