@@ -21,6 +21,7 @@ class FakeProvider:
         self.raise_on_probe = None
         self.downloaded = []
         self.block = None
+        self.probe_contexts = []
 
     def matches(self, url):
         return "youtube.com" in url or "youtu.be" in url
@@ -30,6 +31,7 @@ class FakeProvider:
         return YouTubeProvider().normalize(url)
 
     def probe(self, url, ctx=None, *, ffmpeg_available=True, timeout=45):
+        self.probe_contexts.append(ctx)
         if self.raise_on_probe:
             raise self.raise_on_probe
         raw = json.loads((FIXTURES / "formats_normal.json").read_text())
@@ -95,7 +97,7 @@ def test_probe_surfaces_a_typed_provider_error(client, provider):
     assert res.status_code == 403
     body = res.get_json()["error"]
     assert body["code"] == "AUTH_REQUIRED"
-    assert "cookies" in body["hint"].lower()
+    assert "sign-in" in body["hint"].lower()
 
 
 def test_probe_requires_json(client):
@@ -211,13 +213,32 @@ def chooser():
     return FakeChooser()
 
 
+class FakeCookieLoader:
+    def __init__(self):
+        self.raises = None
+        self.count = 42
+        self.calls = []
+
+    def __call__(self, browser):
+        self.calls.append(browser)
+        if self.raises:
+            raise self.raises
+        return self.count
+
+
 @pytest.fixture
-def client(tmp_path, provider, chooser, monkeypatch):
-    # app.py bound this name at import, so patch it there, not in config.
+def cookie_loader():
+    return FakeCookieLoader()
+
+
+@pytest.fixture
+def client(tmp_path, provider, chooser, cookie_loader, monkeypatch):
+    # app.py bound these names at import, so patch them there, not in config.
     monkeypatch.setattr("app.save_download_dir", lambda path: None)
+    monkeypatch.setattr("app.save_cookie_browser", lambda browser: None)
     settings = Settings(download_dir=tmp_path / "dl", port=5000)
     app = create_app(settings=settings, provider_override=provider,
-                     folder_chooser=chooser)
+                     folder_chooser=chooser, cookie_loader=cookie_loader)
     app.config["TESTING"] = True
     with app.test_client() as c:
         yield c
@@ -304,3 +325,55 @@ def test_active_job_snapshot_carries_url_and_format_key(client, provider):
     assert active["url"] == URL
     provider.block.set()
     _wait_terminal(client, job_id)
+
+
+# ---------------- browser sign-in ----------------
+
+def test_cookies_endpoint_lists_supported_browsers(client):
+    body = client.get("/api/cookies").get_json()
+    assert body["browser"] is None
+    assert "firefox" in body["browsers"] and "chrome" in body["browsers"]
+
+
+def test_setting_a_browser_reports_how_many_cookies_were_found(client, cookie_loader):
+    cookie_loader.count = 137
+    body = client.post("/api/cookies", json={"browser": "firefox"}).get_json()
+    assert body == {"browser": "firefox", "cookies": 137}
+    assert client.get("/api/cookies").get_json()["browser"] == "firefox"
+
+
+def test_a_browser_that_cannot_be_read_surfaces_plain_language(client, cookie_loader):
+    from core.errors import CookieAccessError
+    cookie_loader.raises = CookieAccessError("Couldn't read your sign-in from Chrome.",
+                                             hint="Close Chrome completely and try again.")
+    res = client.post("/api/cookies", json={"browser": "chrome"})
+    assert res.status_code == 400
+    body = res.get_json()["error"]
+    assert body["code"] == "COOKIE_ACCESS"
+    assert ".env" not in json.dumps(body)
+
+
+def test_clearing_the_browser_is_allowed(client):
+    client.post("/api/cookies", json={"browser": "firefox"})
+    assert client.post("/api/cookies", json={"browser": ""}).get_json()["browser"] is None
+    assert client.get("/api/cookies").get_json()["browser"] is None
+
+
+def test_probe_receives_the_chosen_browser(client, provider):
+    # The bug this guards: age restriction is rejected at probe time, so a
+    # cookie setting that only reached downloads could never have helped.
+    post(client, "/api/probe", {"url": URL})
+    assert provider.probe_contexts[-1].cookies_from_browser is None
+
+    client.post("/api/cookies", json={"browser": "firefox"})
+    post(client, "/api/probe", {"url": URL})
+    assert provider.probe_contexts[-1].cookies_from_browser == "firefox"
+
+
+def test_choosing_a_browser_drops_the_cached_probe(client, provider):
+    post(client, "/api/probe", {"url": URL})
+    before = len(provider.probe_contexts)
+    client.post("/api/cookies", json={"browser": "firefox"})
+    post(client, "/api/download", {"url": URL, "format_key": "v-720-30"})
+    # A cache hit would have skipped the re-probe and reused the signed-out result.
+    assert len(provider.probe_contexts) > before

@@ -6,7 +6,7 @@ without pulling in the provider package (which imports core.formats).
 from __future__ import annotations
 
 import threading
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Literal
 
@@ -82,10 +82,16 @@ class MediaInfo:
 
 @dataclass
 class DownloadContext:
-    """Everything a provider needs to run one download, and nothing more."""
-    temp_dir: Path
-    cancel: threading.Event
-    on_progress: Callable[[dict], None]
+    """Everything a provider needs for one network operation.
+
+    A probe uses only the connection fields; the download fields carry
+    defaults so a probe can be given the same cookie and proxy settings a
+    download would get. Age restriction is rejected at probe time, so a
+    context that only reached downloads would never help.
+    """
+    temp_dir: Path | None = None
+    cancel: threading.Event = field(default_factory=threading.Event)
+    on_progress: Callable[[dict], None] = lambda _status: None
     ffmpeg_location: str | None = None
     cookies_from_browser: str | None = None
     cookies_file: str | None = None

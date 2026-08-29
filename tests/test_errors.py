@@ -40,14 +40,14 @@ def test_bot_check_beats_generic_signin():
     # "Sign in to confirm you're not a bot" must not be classified as an age gate.
     err = classify_ytdlp_error("ERROR: Sign in to confirm you're not a bot")
     assert isinstance(err, AuthRequiredError)
-    assert "cookies" in (err.hint or "").lower()
+    assert "sign-in" in (err.hint or "").lower()
 
 
 def test_unmatched_surfaces_verbatim():
     err = classify_ytdlp_error("ERROR: something nobody has ever seen")
     assert isinstance(err, ExtractionFailedError)
     assert "something nobody has ever seen" in err.user_message
-    assert "yt-dlp" in (err.hint or "")
+    assert "update" in (err.hint or "").lower()
 
 
 def test_all_subclasses_have_distinct_codes():
@@ -73,3 +73,17 @@ def _all_subclasses(cls):
 ])
 def test_unavailable_wordings_all_classify(raw):
     assert isinstance(classify_ytdlp_error(raw), VideoUnavailableError)
+
+
+def test_no_hint_talks_to_a_developer():
+    """The app has a UI now. Nothing user-facing should name a config file,
+    an environment variable, or a shell command."""
+    forbidden = (".env", "pip install", "DOWNLOAD_DIR", "COOKIES_FROM_BROWSER",
+                 "FFMPEG_LOCATION", "PROXY=", "PATH")
+    offenders = []
+    for cls in _all_subclasses(DownloaderError):
+        hint = cls.hint or ""
+        hit = [word for word in forbidden if word in hint]
+        if hit:
+            offenders.append((cls.code, hit))
+    assert not offenders, f"developer-facing hints: {offenders}"

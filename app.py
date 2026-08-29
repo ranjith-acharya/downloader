@@ -8,10 +8,14 @@ from urllib.parse import urlparse, urlsplit
 import yt_dlp
 from flask import Flask, jsonify, render_template, request
 
-from config import Settings, detect_ffmpeg, load_settings, save_download_dir
+from config import (
+    Settings, detect_ffmpeg, load_settings, save_cookie_browser,
+    save_download_dir,
+)
 from core.errors import (
     DownloaderError, JobConflictError, StorageError, UnsupportedUrlError,
 )
+from core.cookies import SUPPORTED_BROWSERS, load_browser_cookies
 from core.folder_dialog import choose_folder
 from core.jobs import JobRegistry, JobReporter, JobState
 from core.models import DownloadContext
@@ -23,7 +27,7 @@ log = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None, provider_override=None,
-               folder_chooser=None) -> Flask:
+               folder_chooser=None, cookie_loader=None) -> Flask:
     settings = settings or load_settings()
     ffmpeg_ok, ffmpeg_location, ffmpeg_version = detect_ffmpeg(settings.ffmpeg_location)
 
@@ -39,6 +43,8 @@ def create_app(settings: Settings | None = None, provider_override=None,
         "ffmpeg": (ffmpeg_ok, ffmpeg_location, ffmpeg_version),
         "provider_override": provider_override,
         "choose_folder": folder_chooser or choose_folder,
+        "cookie_loader": cookie_loader or load_browser_cookies,
+        "cookies_from_browser": settings.cookies_from_browser,
     }
 
     # ---------- guards ----------
@@ -114,6 +120,30 @@ def create_app(settings: Settings | None = None, provider_override=None,
             return jsonify({"cancelled": True})
         return _apply_download_dir(app, Path(chosen))
 
+    @app.get("/api/cookies")
+    def get_cookies():
+        state = app.extensions["ytdl"]
+        return jsonify({
+            "browser": state["cookies_from_browser"],
+            "browsers": list(SUPPORTED_BROWSERS),
+        })
+
+    @app.post("/api/cookies")
+    def set_cookies():
+        state = app.extensions["ytdl"]
+        browser = ((request.get_json(silent=True) or {}).get("browser") or "").strip()
+        if not browser:
+            state["cookies_from_browser"] = None
+            save_cookie_browser(None)
+            return jsonify({"browser": None, "cookies": 0})
+        count = state["cookie_loader"](browser)   # raises CookieAccessError
+        state["cookies_from_browser"] = browser.lower()
+        save_cookie_browser(browser.lower())
+        # A stale probe was cached without the sign-in; drop it so the retry
+        # actually re-extracts.
+        state["cache"] = ProbeCache()
+        return jsonify({"browser": browser.lower(), "cookies": count})
+
     @app.post("/api/probe")
     def probe():
         url = (request.get_json(silent=True) or {}).get("url", "")
@@ -146,7 +176,7 @@ def create_app(settings: Settings | None = None, provider_override=None,
                 cancel=reporter.cancel,
                 on_progress=reporter.on_progress,
                 ffmpeg_location=ffmpeg_location,
-                cookies_from_browser=settings.cookies_from_browser,
+                cookies_from_browser=state["cookies_from_browser"],
                 cookies_file=settings.cookies_file,
                 proxy=settings.proxy,
                 socket_timeout=settings.socket_timeout,
@@ -207,6 +237,17 @@ def _is_loopback(host_header: str) -> bool:
     return hostname in _LOOPBACK_HOSTS
 
 
+def _network_context(state: dict) -> DownloadContext:
+    """Connection settings shared by probe and download."""
+    settings: Settings = state["settings"]
+    return DownloadContext(
+        cookies_from_browser=state["cookies_from_browser"],
+        cookies_file=settings.cookies_file,
+        proxy=settings.proxy,
+        socket_timeout=settings.socket_timeout,
+    )
+
+
 def _require_idle(state: dict) -> None:
     """A running job already holds a sink. Moving the folder under it would
     have it commit somewhere the user no longer expects."""
@@ -241,7 +282,8 @@ def _probe(app: Flask, url: str):
     provider = _provider_for(app, url)
     canonical = provider.normalize(url)
     ffmpeg_ok, _location, _version = state["ffmpeg"]
-    info = provider.probe(canonical, ffmpeg_available=ffmpeg_ok,
+    info = provider.probe(canonical, _network_context(state),
+                          ffmpeg_available=ffmpeg_ok,
                           timeout=settings.probe_timeout)
     state["cache"].put(canonical, info)
     return info

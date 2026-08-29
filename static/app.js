@@ -6,6 +6,17 @@ const TYPING_DEBOUNCE_MS = 600;
 const TERMINAL = ["completed", "failed", "cancelled"];
 const LOOKS_LIKE_YOUTUBE = /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)\/\S/i;
 
+// Errors a browser sign-in can actually fix. COOKIE_ACCESS is included so a
+// failed attempt still offers the other browsers.
+const SIGN_IN_FIXES = ["AUTH_REQUIRED", "COOKIE_ACCESS"];
+const BROWSER_LABELS = { firefox: "Firefox", chrome: "Chrome", edge: "Edge",
+                         brave: "Brave", opera: "Opera", vivaldi: "Vivaldi",
+                         chromium: "Chromium" };
+// Firefox first: Chromium browsers lock their cookie store while running, so
+// it is the one most likely to just work.
+const BROWSER_ORDER = ["firefox", "chrome", "edge", "brave"];
+let offerableBrowsers = BROWSER_ORDER.slice();
+
 const state = {
   url: null,
   formats: [],
@@ -69,7 +80,51 @@ function showError(err) {
     span.textContent = err.hint;
     box.appendChild(span);
   }
+  if (SIGN_IN_FIXES.includes(err.code)) box.appendChild(buildSignInActions());
   box.hidden = false;
+}
+
+// ---------- borrowing a browser sign-in ----------
+
+function buildSignInActions() {
+  const wrap = document.createElement("div");
+  wrap.className = "signin-actions";
+  const label = document.createElement("span");
+  label.textContent = "Use my sign-in from:";
+  wrap.appendChild(label);
+  for (const browser of offerableBrowsers) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ghost";
+    button.textContent = BROWSER_LABELS[browser] || browser;
+    button.addEventListener("click", () => useBrowserSignIn(browser, button));
+    wrap.appendChild(button);
+  }
+  return wrap;
+}
+
+async function useBrowserSignIn(browser, button) {
+  for (const b of button.parentElement.querySelectorAll("button")) b.disabled = true;
+  button.textContent = "Reading…";
+  try {
+    const body = await postJSON("/api/cookies", { browser });
+    paintSignIn(body.browser);
+    clearError();
+    const url = state.url || $("url").value.trim();
+    if (url) {
+      lastProbedUrl = null;          // force the retry through
+      await doProbe(url);
+    }
+  } catch (err) {
+    showError(err);                  // re-renders the buttons, so another can be tried
+  }
+}
+
+function paintSignIn(browser) {
+  const row = $("signin-row");
+  if (!browser) { row.hidden = true; return; }
+  $("signin-browser").textContent = BROWSER_LABELS[browser] || browser;
+  row.hidden = false;
 }
 
 const clearError = () => { $("error").hidden = true; };
@@ -402,7 +457,23 @@ $("change-folder").addEventListener("click", async () => {
 
 // ---------- startup ----------
 
+$("clear-signin").addEventListener("click", async () => {
+  try {
+    await postJSON("/api/cookies", { browser: "" });
+    paintSignIn(null);
+  } catch (err) { showError(err); }
+});
+
 (async function init() {
+  try {
+    const cookies = await api("/api/cookies");
+    if (cookies.browsers && cookies.browsers.length) {
+      const supported = new Set(cookies.browsers);
+      offerableBrowsers = BROWSER_ORDER.filter((b) => supported.has(b));
+    }
+    paintSignIn(cookies.browser);
+  } catch { /* the sign-in offer is a bonus, not a requirement */ }
+
   try {
     const settings = await api("/api/settings");
     paintFolder(settings.download_dir);

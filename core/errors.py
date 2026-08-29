@@ -57,19 +57,19 @@ class VideoUnavailableError(DownloaderError):
 class AuthRequiredError(DownloaderError):
     code = "AUTH_REQUIRED"
     http_status = 403
-    hint = "Set COOKIES_FROM_BROWSER=chrome (or edge/firefox/brave) in .env and restart."
+    hint = "You can lend this app your browser's YouTube sign-in — pick a browser below."
 
 
 class GeoBlockedError(DownloaderError):
     code = "GEO_BLOCKED"
     http_status = 403
-    hint = "Set PROXY in .env to a proxy in a permitted region."
+    hint = "The block is on YouTube's side, so there's nothing this app can do about it."
 
 
 class RateLimitedError(DownloaderError):
     code = "RATE_LIMITED"
     http_status = 429
-    hint = "Wait a few minutes. If it persists, set PROXY or COOKIES_FROM_BROWSER in .env."
+    hint = "Wait a few minutes and try again — YouTube is asking you to slow down."
 
 
 class NetworkError(DownloaderError):
@@ -87,25 +87,26 @@ class ProbeTimeoutError(DownloaderError):
 class FFmpegMissingError(DownloaderError):
     code = "FFMPEG_MISSING"
     http_status = 500
-    hint = "Install ffmpeg and put it on PATH, or set FFMPEG_LOCATION in .env."
+    hint = ("A component called ffmpeg is missing. Without it only the lower-quality "
+            "formats can be downloaded.")
 
 
 class DiskFullError(DownloaderError):
     code = "DISK_FULL"
     http_status = 507
-    hint = "Free up space on the download drive, or change DOWNLOAD_DIR."
+    hint = "Free up some space, or use Change… to pick a folder on another drive."
 
 
 class StorageError(DownloaderError):
     code = "STORAGE_ERROR"
     http_status = 500
-    hint = "Check that the download folder exists and is writable."
+    hint = "Use Change… to pick a folder this app can write to."
 
 
 class PathTooLongError(DownloaderError):
     code = "PATH_TOO_LONG"
     http_status = 500
-    hint = "Choose a shorter DOWNLOAD_DIR path in .env."
+    hint = "Use Change… to pick a folder with a shorter path."
 
 
 class JobConflictError(DownloaderError):
@@ -114,10 +115,16 @@ class JobConflictError(DownloaderError):
     hint = "Cancel the running download, or wait for it to finish."
 
 
+class CookieAccessError(DownloaderError):
+    code = "COOKIE_ACCESS"
+    http_status = 400
+
+
 class ExtractionFailedError(DownloaderError):
     code = "EXTRACTION_FAILED"
     http_status = 502
-    hint = "YouTube may have changed. Run: pip install -U yt-dlp"
+    hint = ("YouTube changed something this app hasn't caught up with yet. "
+            "An update is needed — see the README.")
 
 
 # Ordered most-specific first. A yt-dlp wording change is a one-line fix here.

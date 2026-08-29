@@ -24,10 +24,22 @@ Copy `.env.example` to `.env`. Everything is optional.
 |---|---|
 | `DOWNLOAD_DIR` | Where finished files go. Default `~/Downloads/yt_downloader` |
 | `PORT` | Default 5000 |
-| `COOKIES_FROM_BROWSER` | `chrome`, `edge`, `firefox`, `brave` — fixes age-restricted videos and bot checks |
-| `COOKIES_FILE` | A Netscape `cookies.txt`, if you prefer that to browser cookies |
+| `COOKIES_FILE` | A Netscape `cookies.txt`, if you prefer that to the in-app sign-in |
 | `PROXY` | For region-blocked videos or rate limiting |
 | `FFMPEG_LOCATION` | Only if ffmpeg isn't on PATH |
+
+## Age-restricted videos and bot checks
+
+Some videos need a signed-in YouTube account. When one does, the error offers to
+borrow the sign-in from a browser you pick — no config files, no restart. The
+choice is remembered, and **Sign out** clears it.
+
+Chromium browsers (Chrome, Edge, Brave) lock their saved sign-ins while running,
+so they only work if that browser is fully closed. Firefox has no such
+restriction and is the reliable choice.
+
+This hands the app your YouTube session, so it only ever happens when you click
+a browser yourself.
 
 ## When YouTube breaks it
 
