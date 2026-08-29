@@ -117,3 +117,34 @@ def test_summarize_raw_shape(normal):
     assert len(rows) == len(normal)
     assert set(rows[0]) == {"format_id", "ext", "resolution", "fps", "vcodec",
                             "acodec", "tbr", "filesize", "protocol", "note"}
+
+
+def test_plain_https_beats_hls_even_at_a_higher_bitrate():
+    # YouTube publishes the same quality twice: a fragmented m3u8 stream with a
+    # flattering tbr and no filesize, and a plain https DASH stream with a real
+    # size. Picking on bitrate alone loses the size and picks the slower stream.
+    rows = curate(load("formats_hls_duplicates"))
+    row_720 = next(f for f in rows if f.height == 720)
+    assert row_720.selector.startswith("136"), "picked the HLS stream over plain https"
+    assert row_720.filesize == 75024681 + 9600000
+
+
+def test_https_preference_applies_across_codecs_too():
+    rows = curate(load("formats_hls_duplicates"))
+    row_1080 = next(f for f in rows if f.height == 1080)
+    assert row_1080.selector.startswith("248")
+    assert row_1080.filesize is not None
+
+
+def test_original_audio_beats_the_drc_variant():
+    # yt-dlp exposes loudness-normalised "-drc" duplicates at the same bitrate.
+    # Someone picking "audio only" wants the untouched original.
+    rows = curate([
+        # The DRC copy really does measure a hair higher on YouTube.
+        {"format_id": "140-drc", "ext": "m4a", "vcodec": "none",
+         "acodec": "mp4a.40.2", "abr": 129.49, "filesize": 9600000, "protocol": "https"},
+        {"format_id": "140", "ext": "m4a", "vcodec": "none",
+         "acodec": "mp4a.40.2", "abr": 129.488, "filesize": 9600000, "protocol": "https"},
+    ])
+    m4a = next(f for f in rows if f.ext == "m4a")
+    assert m4a.selector == "140"

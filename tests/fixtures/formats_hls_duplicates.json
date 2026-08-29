@@ -1,0 +1,7 @@
+[
+  {"format_id":"232","ext":"mp4","vcodec":"avc1.4D401F","acodec":"none","height":720,"fps":30,"tbr":2566.6,"protocol":"m3u8_native"},
+  {"format_id":"136","ext":"mp4","vcodec":"avc1.4d401f","acodec":"none","height":720,"fps":30,"tbr":1006.2,"filesize":75024681,"protocol":"https"},
+  {"format_id":"614","ext":"mp4","vcodec":"vp09.00.41","acodec":"none","height":1080,"fps":30,"tbr":3500.0,"protocol":"m3u8_native"},
+  {"format_id":"248","ext":"webm","vcodec":"vp9","acodec":"none","height":1080,"fps":30,"tbr":1297.2,"filesize":96718857,"protocol":"https"},
+  {"format_id":"140","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","abr":129,"filesize":9600000,"protocol":"https"}
+]

@@ -1,5 +1,5 @@
 import pytest
-from core.providers.base import FormatOption, MediaInfo, format_duration
+from core.models import FormatOption, MediaInfo, format_duration
 
 
 def make_fmt(key="v-1080-30", **kw):

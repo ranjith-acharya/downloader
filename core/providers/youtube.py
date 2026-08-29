@@ -1,10 +1,22 @@
-"""YouTube provider. URL handling first; probe and download follow."""
+"""YouTube provider: URL normalisation, format probing, and downloading."""
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from core.errors import PlaylistNotSupportedError, UnsupportedUrlError
+import yt_dlp
+from yt_dlp.utils import DownloadError as YtDlpDownloadError
+
+from core.errors import (
+    DownloadCancelled, LiveStreamNotSupportedError, PlaylistNotSupportedError,
+    PremiereNotStartedError, ProbeTimeoutError, StorageError, UnsupportedUrlError,
+    classify_ytdlp_error,
+)
+from core.formats import curate, summarize_raw
+from core.models import DownloadContext, FormatOption, MediaInfo
 
 _HOSTS = {
     "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
@@ -27,6 +39,8 @@ def _host_of(url: str) -> str:
 
 class YouTubeProvider:
     name = "youtube"
+
+    # ---------------- urls ----------------
 
     def matches(self, url: str) -> bool:
         cleaned = _clean(url)
@@ -74,3 +88,159 @@ class YouTubeProvider:
             raise UnsupportedUrlError("Couldn't find a video ID in that link.")
 
         return f"https://www.youtube.com/watch?v={video_id}"
+
+    # ---------------- probe ----------------
+
+    def probe(self, url: str, ctx: DownloadContext | None = None, *,
+              ffmpeg_available: bool = True, timeout: int = 45) -> MediaInfo:
+        canonical = self.normalize(url)
+        opts = self._base_opts(ctx) | {"skip_download": True}
+
+        def _extract():
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return ydl.extract_info(canonical, download=False)
+
+        # socket_timeout bounds each socket; this bounds the whole extraction.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(_extract)
+            try:
+                raw = future.result(timeout=timeout)
+            except FuturesTimeout:
+                raise ProbeTimeoutError(
+                    f"YouTube didn't respond within {timeout} seconds."
+                ) from None
+            except YtDlpDownloadError as exc:
+                raise classify_ytdlp_error(str(exc)) from exc
+
+        return self._build_info(raw, ffmpeg_available=ffmpeg_available)
+
+    def _build_info(self, raw: dict, *, ffmpeg_available: bool = True) -> MediaInfo:
+        live_status = raw.get("live_status")
+        if raw.get("is_live") or live_status == "is_live":
+            raise LiveStreamNotSupportedError(
+                "This is a live stream. Live capture isn't supported yet."
+            )
+        if live_status == "is_upcoming":
+            when = raw.get("release_timestamp")
+            when_text = (
+                datetime.fromtimestamp(when, tz=timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+                if when else "an unannounced time"
+            )
+            raise PremiereNotStartedError(f"This premieres at {when_text}.")
+
+        raw_formats = list(raw.get("formats") or [])
+        options = curate(raw_formats, ffmpeg_available=ffmpeg_available)
+
+        warnings: list[str] = []
+        if not ffmpeg_available:
+            warnings.append(
+                "ffmpeg wasn't found, so only formats that already contain both "
+                "video and audio are listed. Install ffmpeg for 1080p and above."
+            )
+        if live_status == "post_live":
+            warnings.append(
+                "This stream just ended and YouTube is still processing it — "
+                "the format list may be incomplete."
+            )
+        duration = raw.get("duration")
+        if duration and duration > 3 * 3600:
+            warnings.append(
+                f"That's a long video ({duration // 3600}h+). Expect a large file "
+                "and a long download."
+            )
+        if not options:
+            warnings.append("No downloadable formats were found for this video.")
+
+        return MediaInfo(
+            id=raw.get("id") or "",
+            title=raw.get("title") or raw.get("id") or "video",
+            webpage_url=raw.get("webpage_url") or "",
+            uploader=raw.get("uploader") or raw.get("channel"),
+            duration=duration,
+            thumbnail=raw.get("thumbnail"),
+            is_live=bool(raw.get("is_live")),
+            formats=tuple(options),
+            raw_formats=tuple(summarize_raw(raw_formats)),
+            warnings=tuple(warnings),
+        )
+
+    # ---------------- download ----------------
+
+    def download(self, url: str, fmt: FormatOption, ctx: DownloadContext) -> Path:
+        canonical = self.normalize(url)
+
+        def progress_hook(status: dict) -> None:
+            if ctx.cancel.is_set():
+                raise DownloadCancelled()
+            ctx.on_progress(status)
+
+        def postprocessor_hook(status: dict) -> None:
+            ctx.on_progress({
+                "status": "postprocessing",
+                "postprocessor": status.get("postprocessor"),
+                "pp_status": status.get("status"),
+            })
+
+        opts = self._base_opts(ctx) | {
+            "format": fmt.selector,
+            "outtmpl": {"default": str(ctx.temp_dir / "download.%(ext)s")},
+            "progress_hooks": [progress_hook],
+            "postprocessor_hooks": [postprocessor_hook],
+            "overwrites": True,
+            "noprogress": True,
+            "retries": ctx.fragment_retries,
+            "fragment_retries": ctx.fragment_retries,
+            "continuedl": True,
+        }
+        if fmt.merge_container:
+            opts["merge_output_format"] = fmt.merge_container
+        if fmt.postprocess == "mp3-320":
+            opts["postprocessors"] = [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "320",
+            }]
+
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(canonical, download=True)
+        except YtDlpDownloadError as exc:
+            # yt-dlp wraps whatever a hook raised, so ask the event directly.
+            if ctx.cancel.is_set():
+                raise DownloadCancelled() from exc
+            raise classify_ytdlp_error(str(exc)) from exc
+
+        return self._produced_file(info, ctx.temp_dir)
+
+    @staticmethod
+    def _produced_file(info: dict, temp_dir: Path) -> Path:
+        requested = (info or {}).get("requested_downloads") or []
+        for entry in requested:
+            path = entry.get("filepath")
+            if path and Path(path).exists():
+                return Path(path)
+        candidates = [p for p in temp_dir.iterdir()
+                      if p.is_file() and not p.name.endswith(".part")]
+        if not candidates:
+            raise StorageError("The download finished but produced no file.")
+        return max(candidates, key=lambda p: p.stat().st_size)
+
+    @staticmethod
+    def _base_opts(ctx: DownloadContext | None) -> dict:
+        opts: dict = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "noprogress": True,
+            "socket_timeout": ctx.socket_timeout if ctx else 20,
+        }
+        if ctx:
+            if ctx.ffmpeg_location:
+                opts["ffmpeg_location"] = ctx.ffmpeg_location
+            if ctx.cookies_file:
+                opts["cookiefile"] = ctx.cookies_file
+            elif ctx.cookies_from_browser:
+                opts["cookiesfrombrowser"] = (ctx.cookies_from_browser,)
+            if ctx.proxy:
+                opts["proxy"] = ctx.proxy
+        return opts

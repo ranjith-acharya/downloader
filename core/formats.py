@@ -6,7 +6,7 @@ in a raw format list tells the user that.
 """
 from __future__ import annotations
 
-from core.providers.base import FormatOption
+from core.models import FormatOption
 
 _MERGE_NOTE = "video only — audio is merged in automatically"
 
@@ -46,6 +46,22 @@ def _audio_pref_for(vcodec: str | None) -> str:
     return "m4a" if _vcodec_rank(vcodec) == 0 else "webm"
 
 
+def _protocol_rank(fmt: dict) -> int:
+    """Prefer plain https over fragmented streams.
+
+    YouTube publishes the same quality twice: an m3u8 (HLS) stream with a
+    flattering `tbr` and no filesize, and a plain https DASH stream with a real
+    size. Ranking on bitrate alone picks the HLS one, which is slower to fetch
+    and leaves the user staring at "size unknown".
+    """
+    protocol = (fmt.get("protocol") or "").lower()
+    if "m3u8" in protocol:
+        return 2
+    if "dash" in protocol:
+        return 1
+    return 0
+
+
 def _size_of(fmt: dict) -> tuple[int | None, bool]:
     if fmt.get("filesize"):
         return int(fmt["filesize"]), False
@@ -78,10 +94,18 @@ def curate(raw_formats: list[dict], *, ffmpeg_available: bool = True) -> list[Fo
         # Without ffmpeg we cannot merge, so only self-contained streams work.
         videos = [f for f in videos if (f.get("acodec") or "none") != "none"]
 
+    # Non-DRC first, then bitrate. YouTube's loudness-normalised "-drc"
+    # duplicates measure a hair higher (129.49 vs 129.488 kbps), so bitrate
+    # alone always picks the processed audio. That difference is noise; the
+    # dynamic-range compression is not.
+    def audio_key(fmt: dict) -> tuple:
+        is_drc = "drc" in str(fmt.get("format_id") or "").lower()
+        return (not is_drc, fmt.get("abr") or 0, -_protocol_rank(fmt))
+
     best_m4a = max((f for f in audios if f.get("ext") == "m4a"),
-                   key=lambda f: f.get("abr") or 0, default=None)
+                   key=audio_key, default=None)
     best_opus = max((f for f in audios if f.get("ext") in ("webm", "opus")),
-                    key=lambda f: f.get("abr") or 0, default=None)
+                    key=audio_key, default=None)
 
     options: list[FormatOption] = []
     options.extend(_video_options(videos, best_m4a, best_opus))
@@ -99,6 +123,7 @@ def _video_options(videos, best_m4a, best_opus) -> list[FormatOption]:
     rows: list[FormatOption] = []
     for (height, bucket), items in groups.items():
         items.sort(key=lambda f: (_vcodec_rank(f.get("vcodec")),
+                                  _protocol_rank(f),
                                   -(f.get("tbr") or 0),
                                   -(_size_of(f)[0] or 0)))
         best = items[0]
