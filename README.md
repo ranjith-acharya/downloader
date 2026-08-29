@@ -47,7 +47,7 @@ YouTube changes things and yt-dlp catches up. If extraction starts failing:
 
     .venv/Scripts/python.exe -m pip install -U yt-dlp
 
-The installed version is shown at the bottom of the page.
+The installed version is reported by `http://127.0.0.1:5000/api/health`.
 
 ## How it picks a format
 
