@@ -76,6 +76,17 @@ class AuthRequiredError(DownloaderError):
     hint = None      # there is no action to offer, so don't pad the message
 
 
+class BotCheckError(AuthRequiredError):
+    """YouTube challenging the request, not the video.
+
+    Unlike an age gate this is temporary and has nothing to do with the video
+    itself — the same link works again once the challenge lifts. So it gets a
+    hint where AuthRequiredError deliberately has none.
+    """
+    code = "BOT_CHECK"
+    hint = "This usually clears on its own. Try again in a little while."
+
+
 class GeoBlockedError(DownloaderError):
     code = "GEO_BLOCKED"
     http_status = 403
@@ -142,7 +153,7 @@ class ExtractionFailedError(DownloaderError):
 
 # Ordered most-specific first. A yt-dlp wording change is a one-line fix here.
 _PATTERNS: list[tuple[tuple[str, ...], type[DownloaderError], str]] = [
-    (("not a bot",), AuthRequiredError,
+    (("not a bot",), BotCheckError,
      "YouTube wants to check that a real person is asking for this."),
     (("confirm your age", "age-restricted", "age restricted"), AuthRequiredError,
      "This video is age-restricted."),

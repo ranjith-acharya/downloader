@@ -29,6 +29,20 @@ Copy `.env.example` to `.env`. Everything is optional.
 | `FFMPEG_LOCATION` | Only if ffmpeg isn't on PATH |
 | `NETWORK_RETRIES` | How many times a stalled transfer retries. Default 30 |
 
+## "YouTube wants to check that a real person is asking for this"
+
+YouTube's anti-automation check. It is aimed at the request, not the video —
+the same link works again once it lifts, usually within a few minutes to a few
+hours. It tends to appear after a burst of downloads from one connection.
+
+There is no automatic way around it. Passing `--extractor-args
+player_client=android` is the usual advice and it is a trap: the request goes
+through, but that client only returns one real stream (640x360), so you would
+silently get a 360p file where 2160p was on offer. This app does not do that.
+
+If you need a gated video immediately, export a `cookies.txt` from a browser
+you are signed into and point `COOKIES_FILE` at it.
+
 ## Age-restricted videos
 
 Age-restricted videos can't be downloaded. The app says just that — one line,

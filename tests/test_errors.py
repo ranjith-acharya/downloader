@@ -43,7 +43,14 @@ def test_bot_check_beats_generic_signin():
     err = classify_ytdlp_error("ERROR: Sign in to confirm you're not a bot")
     assert isinstance(err, AuthRequiredError)
     assert "real person" in err.user_message.lower()
-    assert err.hint is None, "nothing actionable to add"
+    # Unlike an age gate, this one lifts by itself — so say so.
+    assert "try again" in (err.hint or "").lower()
+
+
+def test_an_age_gate_still_offers_nothing_because_nothing_helps():
+    err = classify_ytdlp_error("ERROR: Sign in to confirm your age")
+    assert isinstance(err, AuthRequiredError)
+    assert err.hint is None
 
 
 def test_unmatched_is_explained_in_english_and_logged_verbatim(caplog):
