@@ -26,12 +26,6 @@
     <button id="change-folder" type="button" class="ghost">Change…</button>
   </div>
 
-  <div id="signin-row" class="folder-row" hidden>
-    <span class="folder-label">Signed in via</span>
-    <span id="signin-browser" class="folder-path"></span>
-    <button id="clear-signin" type="button" class="ghost">Sign out</button>
-  </div>
-
   <div id="error" class="error" hidden></div>
 
   <section id="media" class="media" hidden>
@@ -39,6 +33,33 @@
     <div class="meta">
       <h2 id="title"></h2>
       <p id="byline"></p>
+      <p id="stats" class="stats"></p>
+    </div>
+  </section>
+
+  <section id="details" class="details" hidden>
+    <div class="details-head">
+      <h3>Video details</h3>
+      <button id="toggle-details" type="button" class="ghost">Show</button>
+    </div>
+    <div id="details-body" hidden>
+      <div id="description-block" class="detail-block" hidden>
+        <h4>Description</h4>
+        <pre id="description" class="description"></pre>
+        <button id="copy-description" type="button" class="ghost">Copy</button>
+      </div>
+      <div id="tags-block" class="detail-block" hidden>
+        <h4>Tags <span id="tag-count" class="muted-count"></span></h4>
+        <div id="tags" class="chips"></div>
+        <button id="copy-tags" type="button" class="ghost">Copy all</button>
+      </div>
+      <div id="categories-block" class="detail-block" hidden>
+        <h4>Category</h4>
+        <div id="categories" class="chips"></div>
+      </div>
+      <p id="no-details" class="empty-tab" hidden>
+        This video doesn't publish a description or tags.
+      </p>
     </div>
   </section>
 

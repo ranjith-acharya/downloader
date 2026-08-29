@@ -37,6 +37,20 @@ def _host_of(url: str) -> str:
     return (urlparse(url).hostname or "").lower()
 
 
+def _clean_terms(values) -> tuple[str, ...]:
+    """Tidy a tag or category list: trimmed, no blanks, no case-duplicates.
+
+    Uploaders routinely repeat the same keyword in several casings to game
+    search, which would otherwise show up as visible duplicates.
+    """
+    seen: dict[str, str] = {}
+    for value in values or ():
+        term = str(value).strip()
+        if term and term.lower() not in seen:
+            seen[term.lower()] = term
+    return tuple(seen.values())
+
+
 class YouTubeProvider:
     name = "youtube"
 
@@ -163,6 +177,13 @@ class YouTubeProvider:
             formats=tuple(options),
             raw_formats=tuple(summarize_raw(raw_formats)),
             warnings=tuple(warnings),
+            description=raw.get("description") or "",
+            tags=_clean_terms(raw.get("tags")),
+            categories=_clean_terms(raw.get("categories")),
+            view_count=raw.get("view_count"),
+            like_count=raw.get("like_count"),
+            upload_date=raw.get("upload_date"),
+            channel_url=raw.get("channel_url") or raw.get("uploader_url"),
         )
 
     # ---------------- download ----------------

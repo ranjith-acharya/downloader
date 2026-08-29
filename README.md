@@ -28,28 +28,27 @@ Copy `.env.example` to `.env`. Everything is optional.
 | `PROXY` | For region-blocked videos or rate limiting |
 | `FFMPEG_LOCATION` | Only if ffmpeg isn't on PATH |
 
-## Age-restricted videos and bot checks
+## Age-restricted videos
 
-Some videos need a signed-in YouTube account. When one does, the app tries your
-browsers on its own — Firefox, Chrome, Edge, Brave — and uses the first that
-works. Nothing to click. The browser it settles on is shown under the URL box,
-and **Sign out** stops it being used.
+Videos that require signing in to YouTube can't be downloaded, and the app says
+so plainly rather than sending you looking for a fix.
 
-Reading cookies isn't proof of a usable session, so each candidate is confirmed
-by actually re-running the request; a browser that turns out to be signed out
-is discarded rather than kept.
+This isn't a gap waiting to be filled. Chrome 127+ seals its cookies with
+App-Bound Encryption, whose key is released only to Chrome's own signed
+executable; yt-dlp's decryptor handles `v10` and DPAPI, and has no `v20` path.
+Chrome also holds an exclusive lock on the cookie database while running, so it
+can't even be read. Both walls are deliberate, and getting past them means
+impersonating Chrome — which is what credential-stealing malware does.
 
-If none work, the message says why for each one, because the fixes differ:
+If you have cookies from somewhere you trust, `COOKIES_FILE` still accepts a
+Netscape `cookies.txt`.
 
-- **in use** — Chrome, Edge and Brave lock their saved sign-ins while running.
-  Close that browser completely and try again.
-- **not installed** — nothing to do.
-- **no saved sign-in** — sign in to YouTube in that browser.
+## Video details
 
-A failed scan isn't repeated for a minute, so retrying is cheap.
-
-Note that this hands the app your YouTube session for those requests. Set
-`COOKIES_FILE` instead if you would rather supply cookies explicitly.
+Probing a URL also pulls out the description, tags, categories, view and like
+counts, and the upload date. The panel is collapsed by default so the format
+list stays the first thing you see, and description and tags each have a copy
+button.
 
 ## When YouTube breaks it
 

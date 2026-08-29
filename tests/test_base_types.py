@@ -50,3 +50,44 @@ def test_media_public_dict_strips_selectors_and_adds_duration_text():
 ])
 def test_format_duration(secs, text):
     assert format_duration(secs) == text
+
+
+# ---------------- video details ----------------
+
+def make_info(**kw):
+    base = dict(id="x", title="t", webpage_url="u")
+    base.update(kw)
+    return MediaInfo(**base)
+
+
+def test_details_travel_to_the_client():
+    info = make_info(description="Line one\nLine two", tags=("gta", "rockstar"),
+                     categories=("Gaming",), view_count=1234567,
+                     like_count=98765, upload_date="20260115", channel_url="c")
+    media = info.to_public_dict()["media"]
+    assert media["description"] == "Line one\nLine two"
+    assert media["tags"] == ["gta", "rockstar"]
+    assert media["categories"] == ["Gaming"]
+    assert media["view_count"] == 1234567
+    assert media["upload_date_text"] == "15 Jan 2026"
+
+
+def test_missing_details_are_empty_not_absent():
+    media = make_info().to_public_dict()["media"]
+    assert media["description"] == ""
+    assert media["tags"] == []
+    assert media["categories"] == []
+    assert media["view_count"] is None
+    assert media["upload_date_text"] is None
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("20260115", "15 Jan 2026"),
+    ("20001231", "31 Dec 2000"),
+    (None, None),
+    ("", None),
+    ("not-a-date", None),
+    ("2026011", None),
+])
+def test_upload_date_is_only_formatted_when_it_parses(raw, expected):
+    assert make_info(upload_date=raw).to_public_dict()["media"]["upload_date_text"] == expected

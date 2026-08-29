@@ -69,16 +69,8 @@ def load_saved_download_dir() -> Path | None:
     return Path(saved) if saved else None
 
 
-def load_saved_cookie_browser() -> str | None:
-    return _read_state().get("cookies_from_browser") or None
-
-
 def save_download_dir(path: Path) -> None:
     _write_state(download_dir=str(path))
-
-
-def save_cookie_browser(browser: str | None) -> None:
-    _write_state(cookies_from_browser=browser)
 
 
 def load_settings() -> Settings:
@@ -90,7 +82,7 @@ def load_settings() -> Settings:
         host="127.0.0.1",  # never configurable: see the spec's security section
         port=_int("PORT", 5000),
         ffmpeg_location=_str("FFMPEG_LOCATION"),
-        cookies_from_browser=load_saved_cookie_browser() or _str("COOKIES_FROM_BROWSER"),
+        cookies_from_browser=_str("COOKIES_FROM_BROWSER"),
         cookies_file=_str("COOKIES_FILE"),
         proxy=_str("PROXY"),
         probe_timeout=_int("PROBE_TIMEOUT", 45),

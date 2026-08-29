@@ -40,7 +40,8 @@ def test_bot_check_beats_generic_signin():
     # "Sign in to confirm you're not a bot" must not be classified as an age gate.
     err = classify_ytdlp_error("ERROR: Sign in to confirm you're not a bot")
     assert isinstance(err, AuthRequiredError)
-    assert "sign-in" in (err.hint or "").lower()
+    assert "bot" in err.user_message.lower()
+    assert "can't be downloaded" in (err.hint or "").lower()
 
 
 def test_unmatched_surfaces_verbatim():

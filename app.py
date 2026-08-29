@@ -2,24 +2,15 @@
 from __future__ import annotations
 
 import logging
-import time
 from pathlib import Path
 from urllib.parse import urlparse, urlsplit
 
 import yt_dlp
 from flask import Flask, jsonify, render_template, request
 
-from config import (
-    Settings, detect_ffmpeg, load_settings, save_cookie_browser,
-    save_download_dir,
-)
+from config import Settings, detect_ffmpeg, load_settings, save_download_dir
 from core.errors import (
-    AuthRequiredError, CookieAccessError, DownloaderError, JobConflictError,
-    StorageError, UnsupportedUrlError,
-)
-from core.cookies import (
-    SIGN_IN_ORDER, SUPPORTED_BROWSERS, load_browser_cookies,
-    short_reason, summarise_attempts,
+    DownloaderError, JobConflictError, StorageError, UnsupportedUrlError,
 )
 from core.folder_dialog import choose_folder
 from core.jobs import JobRegistry, JobReporter, JobState
@@ -32,7 +23,7 @@ log = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None, provider_override=None,
-               folder_chooser=None, cookie_loader=None) -> Flask:
+               folder_chooser=None) -> Flask:
     settings = settings or load_settings()
     ffmpeg_ok, ffmpeg_location, ffmpeg_version = detect_ffmpeg(settings.ffmpeg_location)
 
@@ -48,9 +39,6 @@ def create_app(settings: Settings | None = None, provider_override=None,
         "ffmpeg": (ffmpeg_ok, ffmpeg_location, ffmpeg_version),
         "provider_override": provider_override,
         "choose_folder": folder_chooser or choose_folder,
-        "cookie_loader": cookie_loader or load_browser_cookies,
-        "cookies_from_browser": settings.cookies_from_browser,
-        "cookie_scan_failed_at": None,
     }
 
     # ---------- guards ----------
@@ -126,30 +114,6 @@ def create_app(settings: Settings | None = None, provider_override=None,
             return jsonify({"cancelled": True})
         return _apply_download_dir(app, Path(chosen))
 
-    @app.get("/api/cookies")
-    def get_cookies():
-        state = app.extensions["ytdl"]
-        return jsonify({
-            "browser": state["cookies_from_browser"],
-            "browsers": list(SUPPORTED_BROWSERS),
-        })
-
-    @app.post("/api/cookies")
-    def set_cookies():
-        state = app.extensions["ytdl"]
-        browser = ((request.get_json(silent=True) or {}).get("browser") or "").strip()
-        if not browser:
-            state["cookies_from_browser"] = None
-            save_cookie_browser(None)
-            return jsonify({"browser": None, "cookies": 0})
-        count = state["cookie_loader"](browser)   # raises CookieAccessError
-        state["cookies_from_browser"] = browser.lower()
-        save_cookie_browser(browser.lower())
-        # A stale probe was cached without the sign-in; drop it so the retry
-        # actually re-extracts.
-        state["cache"] = ProbeCache()
-        return jsonify({"browser": browser.lower(), "cookies": count})
-
     @app.post("/api/probe")
     def probe():
         url = (request.get_json(silent=True) or {}).get("url", "")
@@ -182,7 +146,6 @@ def create_app(settings: Settings | None = None, provider_override=None,
                 cancel=reporter.cancel,
                 on_progress=reporter.on_progress,
                 ffmpeg_location=ffmpeg_location,
-                cookies_from_browser=state["cookies_from_browser"],
                 cookies_file=settings.cookies_file,
                 proxy=settings.proxy,
                 socket_timeout=settings.socket_timeout,
@@ -247,7 +210,6 @@ def _network_context(state: dict) -> DownloadContext:
     """Connection settings shared by probe and download."""
     settings: Settings = state["settings"]
     return DownloadContext(
-        cookies_from_browser=state["cookies_from_browser"],
         cookies_file=settings.cookies_file,
         proxy=settings.proxy,
         socket_timeout=settings.socket_timeout,
@@ -282,23 +244,7 @@ def _provider_for(app: Flask, url: str):
     return resolve(url)
 
 
-COOKIE_RESCAN_SECONDS = 60
-
-
 def _probe(app: Flask, url: str):
-    """Probe, silently borrowing a browser sign-in if the video demands one."""
-    state = app.extensions["ytdl"]
-    try:
-        return _run_probe(app, url)
-    except AuthRequiredError:
-        # A sign-in is already chosen and still wasn't enough, or we scanned
-        # recently and found nothing. Either way, don't scan again.
-        if state["cookies_from_browser"] or _scanned_recently(state):
-            raise
-        return _probe_with_auto_sign_in(app, url)
-
-
-def _run_probe(app: Flask, url: str):
     state = app.extensions["ytdl"]
     settings: Settings = state["settings"]
     provider = _provider_for(app, url)
@@ -309,49 +255,6 @@ def _run_probe(app: Flask, url: str):
                           timeout=settings.probe_timeout)
     state["cache"].put(canonical, info)
     return info
-
-
-def _scanned_recently(state: dict) -> bool:
-    last = state["cookie_scan_failed_at"]
-    return last is not None and (time.monotonic() - last) < COOKIE_RESCAN_SECONDS
-
-
-def _probe_with_auto_sign_in(app: Flask, url: str):
-    """Try each browser in turn until one actually satisfies YouTube.
-
-    Reading cookies is not proof of a usable session — a browser can hand over
-    cookies while being signed out of YouTube — so each candidate is confirmed
-    by re-running the probe, and a browser that doesn't work is not kept.
-    """
-    state = app.extensions["ytdl"]
-    attempts: list[tuple[str, str]] = []
-
-    for browser in SIGN_IN_ORDER:
-        try:
-            state["cookie_loader"](browser)
-        except CookieAccessError as exc:
-            attempts.append((browser, short_reason(browser, exc)))
-            continue
-
-        state["cookies_from_browser"] = browser
-        try:
-            info = _run_probe(app, url)
-        except AuthRequiredError:
-            state["cookies_from_browser"] = None
-            attempts.append((browser, "not signed in to YouTube"))
-            continue
-
-        log.info("Using the YouTube sign-in from %s.", browser)
-        save_cookie_browser(browser)
-        state["cookie_scan_failed_at"] = None
-        return info
-
-    state["cookies_from_browser"] = None
-    state["cookie_scan_failed_at"] = time.monotonic()
-    raise AuthRequiredError(
-        "This video needs a YouTube sign-in.",
-        hint=summarise_attempts(attempts),
-    )
 
 
 def _error_response(exc: DownloaderError, status: int):

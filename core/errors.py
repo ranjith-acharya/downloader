@@ -55,9 +55,15 @@ class VideoUnavailableError(DownloaderError):
 
 
 class AuthRequiredError(DownloaderError):
+    """Videos behind a YouTube sign-in.
+
+    Deliberately a dead end. Modern Chrome seals its cookies with App-Bound
+    Encryption, which no third-party tool can read, so there is no honest
+    workaround to offer — saying so once beats sending the user on a hunt.
+    """
     code = "AUTH_REQUIRED"
     http_status = 403
-    hint = "You can lend this app your browser's YouTube sign-in — pick a browser below."
+    hint = "Videos that require signing in to YouTube can't be downloaded."
 
 
 class GeoBlockedError(DownloaderError):
@@ -113,11 +119,6 @@ class JobConflictError(DownloaderError):
     code = "JOB_CONFLICT"
     http_status = 409
     hint = "Cancel the running download, or wait for it to finish."
-
-
-class CookieAccessError(DownloaderError):
-    code = "COOKIE_ACCESS"
-    http_status = 400
 
 
 class ExtractionFailedError(DownloaderError):

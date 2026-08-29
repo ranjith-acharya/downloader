@@ -86,3 +86,42 @@ def test_real_probe_against_a_stable_video():
     info = P.probe("https://www.youtube.com/watch?v=YE7VzlLtp-4")
     assert info.formats
     assert info.duration and info.duration > 0
+
+
+# ---------------- video details ----------------
+
+def test_details_are_extracted_from_the_payload():
+    info = P._build_info(raw_info(
+        description="A description.\nWith two lines.",
+        tags=["rick astley", "never gonna give you up"],
+        categories=["Music"],
+        view_count=1600000000,
+        like_count=18000000,
+        upload_date="20091025",
+        channel_url="https://www.youtube.com/@RickAstleyYT",
+    ), ffmpeg_available=True)
+    assert info.description.startswith("A description.")
+    assert info.tags == ("rick astley", "never gonna give you up")
+    assert info.categories == ("Music",)
+    assert info.view_count == 1600000000
+    assert info.like_count == 18000000
+    assert info.upload_date == "20091025"
+
+
+def test_details_absent_from_the_payload_do_not_crash_the_probe():
+    info = P._build_info(raw_info(), ffmpeg_available=True)
+    assert info.description == ""
+    assert info.tags == ()
+    assert info.categories == ()
+    assert info.view_count is None
+
+
+def test_tags_are_deduplicated_and_stripped():
+    info = P._build_info(raw_info(tags=["  gta ", "GTA", "gta", "", "rockstar"]),
+                         ffmpeg_available=True)
+    assert info.tags == ("gta", "rockstar")
+
+
+def test_a_null_description_becomes_an_empty_string():
+    info = P._build_info(raw_info(description=None), ffmpeg_available=True)
+    assert info.description == ""

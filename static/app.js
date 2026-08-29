@@ -6,11 +6,6 @@ const TYPING_DEBOUNCE_MS = 600;
 const TERMINAL = ["completed", "failed", "cancelled"];
 const LOOKS_LIKE_YOUTUBE = /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)\/\S/i;
 
-// Shown only to say which browser's sign-in is in use; the server picks it.
-const BROWSER_LABELS = { firefox: "Firefox", chrome: "Chrome", edge: "Edge",
-                         brave: "Brave", opera: "Opera", vivaldi: "Vivaldi",
-                         chromium: "Chromium" };
-
 const state = {
   url: null,
   formats: [],
@@ -77,15 +72,6 @@ function showError(err) {
   box.hidden = false;
 }
 
-// ---------- browser sign-in (chosen by the server, shown here) ----------
-
-function paintSignIn(browser) {
-  const row = $("signin-row");
-  if (!browser) { row.hidden = true; return; }
-  $("signin-browser").textContent = BROWSER_LABELS[browser] || browser;
-  row.hidden = false;
-}
-
 const clearError = () => { $("error").hidden = true; };
 
 // ---------- probing ----------
@@ -101,17 +87,18 @@ async function doProbe(url) {
     state.formats = data.formats;
     state.savedInRow = null;
     renderMedia(data.media);
+    renderDetails(data.media);
     renderWarnings(data.warnings);
     renderTabs();
     renderFormats();
     renderRaw(data.raw_formats);
     $("formats").hidden = false;
-    refreshSignIn();   // the probe may have adopted a browser sign-in by itself
   } catch (err) {
     showError(err);
     lastProbedUrl = null;   // let them retry the same URL after a failure
     state.formats = [];
-    $("media").hidden = $("formats").hidden = $("warnings").hidden = true;
+    $("media").hidden = $("formats").hidden = true;
+    $("warnings").hidden = $("details").hidden = true;
   } finally {
     $("probe-btn").disabled = false;
     $("probe-btn").textContent = "Get formats";
@@ -147,8 +134,78 @@ function renderMedia(media) {
   $("title").textContent = media.title;
   $("byline").textContent =
     [media.uploader, media.duration_text].filter(Boolean).join(" · ");
+  $("stats").textContent = [
+    media.view_count_text && `${media.view_count_text} views`,
+    media.like_count_text && `${media.like_count_text} likes`,
+    media.upload_date_text,
+  ].filter(Boolean).join(" · ");
   $("media").hidden = false;
 }
+
+// ---------- video details ----------
+
+// Collapsed by default so the format list stays the first thing you see, but
+// the choice sticks across probes for anyone who wants it open.
+let detailsOpen = false;
+
+function renderDetails(media) {
+  const description = (media.description || "").trim();
+  const tags = media.tags || [];
+  const categories = media.categories || [];
+
+  $("description").textContent = description;
+  $("description-block").hidden = !description;
+
+  fillChips($("tags"), tags);
+  $("tag-count").textContent = tags.length ? `(${tags.length})` : "";
+  $("tags-block").hidden = !tags.length;
+
+  fillChips($("categories"), categories);
+  $("categories-block").hidden = !categories.length;
+
+  $("no-details").hidden = Boolean(description || tags.length || categories.length);
+  $("details").hidden = false;
+  applyDetailsOpen();
+}
+
+function fillChips(container, values) {
+  container.innerHTML = "";
+  for (const value of values) {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    chip.textContent = value;
+    container.appendChild(chip);
+  }
+}
+
+function applyDetailsOpen() {
+  $("details-body").hidden = !detailsOpen;
+  $("toggle-details").textContent = detailsOpen ? "Hide" : "Show";
+}
+
+$("toggle-details").addEventListener("click", () => {
+  detailsOpen = !detailsOpen;
+  applyDetailsOpen();
+});
+
+async function copyToClipboard(text, button) {
+  const original = button.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = "Copied";
+  } catch {
+    button.textContent = "Couldn't copy";
+  }
+  setTimeout(() => { button.textContent = original; }, 1500);
+}
+
+$("copy-description").addEventListener("click", (event) =>
+  copyToClipboard($("description").textContent, event.currentTarget));
+
+$("copy-tags").addEventListener("click", (event) => {
+  const tags = [...$("tags").querySelectorAll(".chip")].map((c) => c.textContent);
+  copyToClipboard(tags.join(", "), event.currentTarget);
+});
 
 function renderWarnings(warnings) {
   const box = $("warnings");
@@ -417,22 +474,7 @@ $("change-folder").addEventListener("click", async () => {
 
 // ---------- startup ----------
 
-$("clear-signin").addEventListener("click", async () => {
-  try {
-    await postJSON("/api/cookies", { browser: "" });
-    paintSignIn(null);
-  } catch (err) { showError(err); }
-});
-
-async function refreshSignIn() {
-  try {
-    paintSignIn((await api("/api/cookies")).browser);
-  } catch { /* the indicator is informational only */ }
-}
-
 (async function init() {
-  refreshSignIn();
-
   try {
     const settings = await api("/api/settings");
     paintFolder(settings.download_dir);
