@@ -41,7 +41,7 @@ def test_bot_check_beats_generic_signin():
     err = classify_ytdlp_error("ERROR: Sign in to confirm you're not a bot")
     assert isinstance(err, AuthRequiredError)
     assert "bot" in err.user_message.lower()
-    assert "can't be downloaded" in (err.hint or "").lower()
+    assert err.hint is None, "nothing actionable to add"
 
 
 def test_unmatched_surfaces_verbatim():

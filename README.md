@@ -30,8 +30,8 @@ Copy `.env.example` to `.env`. Everything is optional.
 
 ## Age-restricted videos
 
-Videos that require signing in to YouTube can't be downloaded, and the app says
-so plainly rather than sending you looking for a fix.
+Age-restricted videos can't be downloaded. The app says just that — one line,
+no suggested fixes, because there aren't any.
 
 This isn't a gap waiting to be filled. Chrome 127+ seals its cookies with
 App-Bound Encryption, whose key is released only to Chrome's own signed

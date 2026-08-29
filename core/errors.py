@@ -63,7 +63,7 @@ class AuthRequiredError(DownloaderError):
     """
     code = "AUTH_REQUIRED"
     http_status = 403
-    hint = "Videos that require signing in to YouTube can't be downloaded."
+    hint = None      # there is no action to offer, so don't pad the message
 
 
 class GeoBlockedError(DownloaderError):
@@ -133,7 +133,7 @@ _PATTERNS: list[tuple[tuple[str, ...], type[DownloaderError], str]] = [
     (("not a bot",), AuthRequiredError,
      "YouTube is asking this download to prove it isn't a bot."),
     (("confirm your age", "age-restricted", "age restricted"), AuthRequiredError,
-     "This video is age-restricted and needs a signed-in account."),
+     "This video is age-restricted."),
     (("members-only", "members only", "channel's members"), AuthRequiredError,
      "This video is for channel members only."),
     (("private video",), VideoUnavailableError,

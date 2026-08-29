@@ -97,7 +97,7 @@ def test_probe_surfaces_a_typed_provider_error(client, provider):
     assert res.status_code == 403
     body = res.get_json()["error"]
     assert body["code"] == "AUTH_REQUIRED"
-    assert "can't be downloaded" in body["hint"].lower()
+    assert body["hint"] is None
 
 
 def test_probe_requires_json(client):
