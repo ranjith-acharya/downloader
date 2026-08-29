@@ -129,7 +129,9 @@ class YouTubeProvider:
             raise PremiereNotStartedError(f"This premieres at {when_text}.")
 
         raw_formats = list(raw.get("formats") or [])
-        options = curate(raw_formats, ffmpeg_available=ffmpeg_available)
+        duration = raw.get("duration")
+        options = curate(raw_formats, ffmpeg_available=ffmpeg_available,
+                         duration=duration)
 
         warnings: list[str] = []
         if not ffmpeg_available:
@@ -142,7 +144,6 @@ class YouTubeProvider:
                 "This stream just ended and YouTube is still processing it — "
                 "the format list may be incomplete."
             )
-        duration = raw.get("duration")
         if duration and duration > 3 * 3600:
             warnings.append(
                 f"That's a long video ({duration // 3600}h+). Expect a large file "

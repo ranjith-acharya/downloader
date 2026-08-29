@@ -148,3 +148,26 @@ def test_original_audio_beats_the_drc_variant():
     ])
     m4a = next(f for f in rows if f.ext == "m4a")
     assert m4a.selector == "140"
+
+
+def test_mp3_row_is_estimated_from_duration(normal):
+    # The file doesn't exist until ffmpeg makes it, but 320 kbps CBR times the
+    # duration is accurate to within a percent or two.
+    rows = curate(normal, duration=1608)
+    mp3 = next(f for f in rows if f.ext == "mp3")
+    assert mp3.filesize == 320_000 // 8 * 1608
+    assert mp3.filesize_is_estimate is True
+
+
+def test_mp3_size_stays_unknown_without_a_duration(normal):
+    for duration in (None, 0):
+        mp3 = next(f for f in curate(normal, duration=duration) if f.ext == "mp3")
+        assert mp3.filesize is None
+        assert mp3.filesize_is_estimate is False
+
+
+def test_native_audio_rows_keep_their_real_sizes(normal):
+    # Only the MP3 row is estimated; the others report what YouTube says.
+    m4a = next(f for f in curate(normal, duration=1608) if f.ext == "m4a")
+    assert m4a.filesize == 3400000
+    assert m4a.filesize_is_estimate is False

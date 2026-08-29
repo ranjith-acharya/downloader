@@ -85,7 +85,11 @@ def _is_audio(fmt: dict) -> bool:
     return (fmt.get("vcodec") or "none") == "none" and (fmt.get("acodec") or "none") != "none"
 
 
-def curate(raw_formats: list[dict], *, ffmpeg_available: bool = True) -> list[FormatOption]:
+MP3_BITRATE_BPS = 320_000
+
+
+def curate(raw_formats: list[dict], *, ffmpeg_available: bool = True,
+           duration: int | None = None) -> list[FormatOption]:
     usable = [f for f in raw_formats if f.get("ext") != "mhtml" and f.get("format_id")]
     videos = [f for f in usable if _is_video(f)]
     audios = [f for f in usable if _is_audio(f)]
@@ -109,7 +113,8 @@ def curate(raw_formats: list[dict], *, ffmpeg_available: bool = True) -> list[Fo
 
     options: list[FormatOption] = []
     options.extend(_video_options(videos, best_m4a, best_opus))
-    options.extend(_audio_options(audios, best_m4a, best_opus, ffmpeg_available))
+    options.extend(_audio_options(audios, best_m4a, best_opus, ffmpeg_available,
+                                  duration))
     return options
 
 
@@ -169,7 +174,8 @@ def _video_options(videos, best_m4a, best_opus) -> list[FormatOption]:
     return rows
 
 
-def _audio_options(audios, best_m4a, best_opus, ffmpeg_available) -> list[FormatOption]:
+def _audio_options(audios, best_m4a, best_opus, ffmpeg_available,
+                   duration=None) -> list[FormatOption]:
     rows: list[FormatOption] = []
     for fmt, ext, name in ((best_m4a, "m4a", "AAC"), (best_opus, "opus", "Opus")):
         if not fmt:
@@ -190,6 +196,10 @@ def _audio_options(audios, best_m4a, best_opus, ffmpeg_available) -> list[Format
     rows.sort(key=lambda r: -(r.abr or 0))
 
     if audios and ffmpeg_available:
+        # The file doesn't exist until ffmpeg makes it, so there is no real
+        # size to report. Constant bitrate times duration is right to within
+        # a percent or so, which beats showing nothing.
+        estimated_size = int(MP3_BITRATE_BPS / 8 * duration) if duration else None
         rows.append(FormatOption(
             key="a-mp3-320",
             kind="audio",
@@ -197,6 +207,8 @@ def _audio_options(audios, best_m4a, best_opus, ffmpeg_available) -> list[Format
             ext="mp3",
             selector="bestaudio/best",
             abr=320,
+            filesize=estimated_size,
+            filesize_is_estimate=estimated_size is not None,
             postprocess="mp3-320",
             note="re-encoded from YouTube's audio — plays anywhere",
         ))
