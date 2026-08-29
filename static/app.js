@@ -6,16 +6,10 @@ const TYPING_DEBOUNCE_MS = 600;
 const TERMINAL = ["completed", "failed", "cancelled"];
 const LOOKS_LIKE_YOUTUBE = /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)\/\S/i;
 
-// Errors a browser sign-in can actually fix. COOKIE_ACCESS is included so a
-// failed attempt still offers the other browsers.
-const SIGN_IN_FIXES = ["AUTH_REQUIRED", "COOKIE_ACCESS"];
+// Shown only to say which browser's sign-in is in use; the server picks it.
 const BROWSER_LABELS = { firefox: "Firefox", chrome: "Chrome", edge: "Edge",
                          brave: "Brave", opera: "Opera", vivaldi: "Vivaldi",
                          chromium: "Chromium" };
-// Firefox first: Chromium browsers lock their cookie store while running, so
-// it is the one most likely to just work.
-const BROWSER_ORDER = ["firefox", "chrome", "edge", "brave"];
-let offerableBrowsers = BROWSER_ORDER.slice();
 
 const state = {
   url: null,
@@ -80,45 +74,10 @@ function showError(err) {
     span.textContent = err.hint;
     box.appendChild(span);
   }
-  if (SIGN_IN_FIXES.includes(err.code)) box.appendChild(buildSignInActions());
   box.hidden = false;
 }
 
-// ---------- borrowing a browser sign-in ----------
-
-function buildSignInActions() {
-  const wrap = document.createElement("div");
-  wrap.className = "signin-actions";
-  const label = document.createElement("span");
-  label.textContent = "Use my sign-in from:";
-  wrap.appendChild(label);
-  for (const browser of offerableBrowsers) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "ghost";
-    button.textContent = BROWSER_LABELS[browser] || browser;
-    button.addEventListener("click", () => useBrowserSignIn(browser, button));
-    wrap.appendChild(button);
-  }
-  return wrap;
-}
-
-async function useBrowserSignIn(browser, button) {
-  for (const b of button.parentElement.querySelectorAll("button")) b.disabled = true;
-  button.textContent = "Reading…";
-  try {
-    const body = await postJSON("/api/cookies", { browser });
-    paintSignIn(body.browser);
-    clearError();
-    const url = state.url || $("url").value.trim();
-    if (url) {
-      lastProbedUrl = null;          // force the retry through
-      await doProbe(url);
-    }
-  } catch (err) {
-    showError(err);                  // re-renders the buttons, so another can be tried
-  }
-}
+// ---------- browser sign-in (chosen by the server, shown here) ----------
 
 function paintSignIn(browser) {
   const row = $("signin-row");
@@ -147,6 +106,7 @@ async function doProbe(url) {
     renderFormats();
     renderRaw(data.raw_formats);
     $("formats").hidden = false;
+    refreshSignIn();   // the probe may have adopted a browser sign-in by itself
   } catch (err) {
     showError(err);
     lastProbedUrl = null;   // let them retry the same URL after a failure
@@ -464,15 +424,14 @@ $("clear-signin").addEventListener("click", async () => {
   } catch (err) { showError(err); }
 });
 
-(async function init() {
+async function refreshSignIn() {
   try {
-    const cookies = await api("/api/cookies");
-    if (cookies.browsers && cookies.browsers.length) {
-      const supported = new Set(cookies.browsers);
-      offerableBrowsers = BROWSER_ORDER.filter((b) => supported.has(b));
-    }
-    paintSignIn(cookies.browser);
-  } catch { /* the sign-in offer is a bonus, not a requirement */ }
+    paintSignIn((await api("/api/cookies")).browser);
+  } catch { /* the indicator is informational only */ }
+}
+
+(async function init() {
+  refreshSignIn();
 
   try {
     const settings = await api("/api/settings");

@@ -30,16 +30,26 @@ Copy `.env.example` to `.env`. Everything is optional.
 
 ## Age-restricted videos and bot checks
 
-Some videos need a signed-in YouTube account. When one does, the error offers to
-borrow the sign-in from a browser you pick — no config files, no restart. The
-choice is remembered, and **Sign out** clears it.
+Some videos need a signed-in YouTube account. When one does, the app tries your
+browsers on its own — Firefox, Chrome, Edge, Brave — and uses the first that
+works. Nothing to click. The browser it settles on is shown under the URL box,
+and **Sign out** stops it being used.
 
-Chromium browsers (Chrome, Edge, Brave) lock their saved sign-ins while running,
-so they only work if that browser is fully closed. Firefox has no such
-restriction and is the reliable choice.
+Reading cookies isn't proof of a usable session, so each candidate is confirmed
+by actually re-running the request; a browser that turns out to be signed out
+is discarded rather than kept.
 
-This hands the app your YouTube session, so it only ever happens when you click
-a browser yourself.
+If none work, the message says why for each one, because the fixes differ:
+
+- **in use** — Chrome, Edge and Brave lock their saved sign-ins while running.
+  Close that browser completely and try again.
+- **not installed** — nothing to do.
+- **no saved sign-in** — sign in to YouTube in that browser.
+
+A failed scan isn't repeated for a minute, so retrying is cheap.
+
+Note that this hands the app your YouTube session for those requests. Set
+`COOKIES_FILE` instead if you would rather supply cookies explicitly.
 
 ## When YouTube breaks it
 

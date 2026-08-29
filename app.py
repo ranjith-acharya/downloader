@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from urllib.parse import urlparse, urlsplit
 
@@ -13,9 +14,13 @@ from config import (
     save_download_dir,
 )
 from core.errors import (
-    DownloaderError, JobConflictError, StorageError, UnsupportedUrlError,
+    AuthRequiredError, CookieAccessError, DownloaderError, JobConflictError,
+    StorageError, UnsupportedUrlError,
 )
-from core.cookies import SUPPORTED_BROWSERS, load_browser_cookies
+from core.cookies import (
+    SIGN_IN_ORDER, SUPPORTED_BROWSERS, load_browser_cookies,
+    short_reason, summarise_attempts,
+)
 from core.folder_dialog import choose_folder
 from core.jobs import JobRegistry, JobReporter, JobState
 from core.models import DownloadContext
@@ -45,6 +50,7 @@ def create_app(settings: Settings | None = None, provider_override=None,
         "choose_folder": folder_chooser or choose_folder,
         "cookie_loader": cookie_loader or load_browser_cookies,
         "cookies_from_browser": settings.cookies_from_browser,
+        "cookie_scan_failed_at": None,
     }
 
     # ---------- guards ----------
@@ -276,7 +282,23 @@ def _provider_for(app: Flask, url: str):
     return resolve(url)
 
 
+COOKIE_RESCAN_SECONDS = 60
+
+
 def _probe(app: Flask, url: str):
+    """Probe, silently borrowing a browser sign-in if the video demands one."""
+    state = app.extensions["ytdl"]
+    try:
+        return _run_probe(app, url)
+    except AuthRequiredError:
+        # A sign-in is already chosen and still wasn't enough, or we scanned
+        # recently and found nothing. Either way, don't scan again.
+        if state["cookies_from_browser"] or _scanned_recently(state):
+            raise
+        return _probe_with_auto_sign_in(app, url)
+
+
+def _run_probe(app: Flask, url: str):
     state = app.extensions["ytdl"]
     settings: Settings = state["settings"]
     provider = _provider_for(app, url)
@@ -287,6 +309,49 @@ def _probe(app: Flask, url: str):
                           timeout=settings.probe_timeout)
     state["cache"].put(canonical, info)
     return info
+
+
+def _scanned_recently(state: dict) -> bool:
+    last = state["cookie_scan_failed_at"]
+    return last is not None and (time.monotonic() - last) < COOKIE_RESCAN_SECONDS
+
+
+def _probe_with_auto_sign_in(app: Flask, url: str):
+    """Try each browser in turn until one actually satisfies YouTube.
+
+    Reading cookies is not proof of a usable session — a browser can hand over
+    cookies while being signed out of YouTube — so each candidate is confirmed
+    by re-running the probe, and a browser that doesn't work is not kept.
+    """
+    state = app.extensions["ytdl"]
+    attempts: list[tuple[str, str]] = []
+
+    for browser in SIGN_IN_ORDER:
+        try:
+            state["cookie_loader"](browser)
+        except CookieAccessError as exc:
+            attempts.append((browser, short_reason(browser, exc)))
+            continue
+
+        state["cookies_from_browser"] = browser
+        try:
+            info = _run_probe(app, url)
+        except AuthRequiredError:
+            state["cookies_from_browser"] = None
+            attempts.append((browser, "not signed in to YouTube"))
+            continue
+
+        log.info("Using the YouTube sign-in from %s.", browser)
+        save_cookie_browser(browser)
+        state["cookie_scan_failed_at"] = None
+        return info
+
+    state["cookies_from_browser"] = None
+    state["cookie_scan_failed_at"] = time.monotonic()
+    raise AuthRequiredError(
+        "This video needs a YouTube sign-in.",
+        hint=summarise_attempts(attempts),
+    )
 
 
 def _error_response(exc: DownloaderError, status: int):

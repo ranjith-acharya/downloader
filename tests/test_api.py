@@ -22,6 +22,9 @@ class FakeProvider:
         self.downloaded = []
         self.block = None
         self.probe_contexts = []
+        # When set, probe raises AuthRequiredError unless the context carries
+        # exactly this browser — the shape of a real age-restricted video.
+        self.satisfied_by_browser = None
 
     def matches(self, url):
         return "youtube.com" in url or "youtu.be" in url
@@ -34,6 +37,11 @@ class FakeProvider:
         self.probe_contexts.append(ctx)
         if self.raise_on_probe:
             raise self.raise_on_probe
+        if self.satisfied_by_browser is not None:
+            supplied = getattr(ctx, "cookies_from_browser", None)
+            if supplied != self.satisfied_by_browser:
+                from core.errors import AuthRequiredError
+                raise AuthRequiredError("This video is age-restricted.")
         raw = json.loads((FIXTURES / "formats_normal.json").read_text())
         return MediaInfo(
             id="dQw4w9WgXcQ", title="Never Gonna Give You Up",
@@ -97,7 +105,7 @@ def test_probe_surfaces_a_typed_provider_error(client, provider):
     assert res.status_code == 403
     body = res.get_json()["error"]
     assert body["code"] == "AUTH_REQUIRED"
-    assert "sign-in" in body["hint"].lower()
+    assert "sign in to youtube" in body["hint"].lower()
 
 
 def test_probe_requires_json(client):
@@ -216,6 +224,7 @@ def chooser():
 class FakeCookieLoader:
     def __init__(self):
         self.raises = None
+        self.side_effect = None
         self.count = 42
         self.calls = []
 
@@ -223,6 +232,8 @@ class FakeCookieLoader:
         self.calls.append(browser)
         if self.raises:
             raise self.raises
+        if self.side_effect:
+            return self.side_effect(browser)
         return self.count
 
 
@@ -377,3 +388,71 @@ def test_choosing_a_browser_drops_the_cached_probe(client, provider):
     post(client, "/api/download", {"url": URL, "format_key": "v-720-30"})
     # A cache hit would have skipped the re-probe and reused the signed-out result.
     assert len(provider.probe_contexts) > before
+
+
+# ---------------- automatic sign-in ----------------
+
+def test_auto_sign_in_finds_a_working_browser_without_being_asked(
+        client, provider, cookie_loader):
+    provider.satisfied_by_browser = "firefox"
+    res = post(client, "/api/probe", {"url": URL})
+    assert res.status_code == 200, res.get_json()
+    assert cookie_loader.calls[0] == "firefox"
+    assert client.get("/api/cookies").get_json()["browser"] == "firefox"
+
+
+def test_auto_sign_in_skips_browsers_it_cannot_read(client, provider, cookie_loader):
+    from core.errors import CookieAccessError
+    provider.satisfied_by_browser = "edge"
+
+    def only_edge_readable(browser):
+        if browser != "edge":
+            raise CookieAccessError(f"{browser} is locked")
+        return 12
+
+    cookie_loader.side_effect = only_edge_readable
+    assert post(client, "/api/probe", {"url": URL}).status_code == 200
+    assert client.get("/api/cookies").get_json()["browser"] == "edge"
+
+
+def test_a_readable_but_signed_out_browser_is_not_kept(client, provider, cookie_loader):
+    # Chrome cookies read fine but aren't signed in to YouTube; the scan must
+    # move on rather than leaving a useless source configured.
+    provider.satisfied_by_browser = "brave"
+    assert post(client, "/api/probe", {"url": URL}).status_code == 200
+    assert client.get("/api/cookies").get_json()["browser"] == "brave"
+
+
+def test_when_no_browser_works_the_message_says_what_was_tried(
+        client, provider, cookie_loader):
+    from core.errors import CookieAccessError
+    provider.satisfied_by_browser = "nonexistent-browser"
+    cookie_loader.side_effect = lambda b: (_ for _ in ()).throw(
+        CookieAccessError(f"Couldn't read your sign-in from {b.title()}."))
+
+    res = post(client, "/api/probe", {"url": URL})
+    assert res.status_code == 403
+    err = res.get_json()["error"]
+    assert err["code"] == "AUTH_REQUIRED"
+    assert "Firefox" in err["hint"] and "Chrome" in err["hint"]
+    assert ".env" not in json.dumps(err)
+
+
+def test_an_existing_sign_in_is_not_second_guessed(client, provider, cookie_loader):
+    client.post("/api/cookies", json={"browser": "firefox"})
+    cookie_loader.calls.clear()
+    provider.satisfied_by_browser = "edge"     # firefox will not satisfy it
+    assert post(client, "/api/probe", {"url": URL}).status_code == 403
+    assert cookie_loader.calls == [], "must not rescan when a sign-in is already chosen"
+
+
+def test_a_failed_scan_is_not_repeated_immediately(client, provider, cookie_loader):
+    from core.errors import CookieAccessError
+    provider.satisfied_by_browser = "nonexistent-browser"
+    cookie_loader.side_effect = lambda b: (_ for _ in ()).throw(
+        CookieAccessError("nope"))
+
+    post(client, "/api/probe", {"url": URL})
+    first = len(cookie_loader.calls)
+    post(client, "/api/probe", {"url": URL})
+    assert len(cookie_loader.calls) == first, "rescanned every browser again"

@@ -4,6 +4,9 @@
   --ok: #2ecc71; --warn: #f5a623;
 }
 * { box-sizing: border-box; }
+/* Author rules that set `display` beat the browser's [hidden]{display:none},
+   so any element styled with display:flex ignores the hidden attribute. */
+[hidden] { display: none !important; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font: 15px/1.5 "Segoe UI", system-ui, sans-serif;
@@ -126,14 +129,3 @@ button.ghost:hover:not(:disabled) { color: var(--text); border-color: #3a4152; }
   border-bottom: 1px solid var(--line); white-space: nowrap; }
 .raw th { color: var(--muted); font-weight: 600; }
 #raw-wrap { overflow-x: auto; }
-
-/* ---- borrow-a-sign-in, offered inline when a video needs one ---- */
-.signin-actions {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-  margin-top: 12px; padding-top: 12px; border-top: 1px solid #4a1f22;
-}
-.signin-actions span { color: #d99; font-size: 13px; }
-.signin-actions button.ghost { border-color: #5a2a2d; color: #ffb4b6; }
-.signin-actions button.ghost:hover:not(:disabled) {
-  border-color: var(--accent); color: #fff;
-}
